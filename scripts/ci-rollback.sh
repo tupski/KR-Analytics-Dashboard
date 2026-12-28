@@ -9,7 +9,15 @@ for tree in baseline candidate; do
     if [[ $service == worker ]]; then
       context="$tree/sync-worker"
     fi
-    docker build --label "org.opencontainers.image.revision=$sha" \
+    recipe="$context/Dockerfile"
+    # The old dashboard recipe omits dependencies required by root tsconfig.
+    # Supply those dependencies only for the legacy baseline build in CI.
+    if [[ $tree == baseline && $service == dashboard ]] &&
+       ! grep -q 'npm ci --prefix sync-worker' "$recipe"; then
+      recipe="$RUNNER_TEMP/legacy.Dockerfile"
+      sed '/^COPY [.] [.]$/i COPY sync-worker/package.json sync-worker/package-lock.json ./sync-worker/\nRUN npm ci --prefix sync-worker --ignore-scripts' "$context/Dockerfile" > "$recipe"
+    fi
+    docker build -f "$recipe" --label "org.opencontainers.image.revision=$sha" \
       --build-arg "GIT_SHA=$sha" --build-arg "BUILD_TIME=$(date -u +%FT%TZ)" \
       -t "kr-$service:$tree" "$context"
   done
@@ -63,3 +71,4 @@ smoke candidate
 docker image load -i "$archive"
 test "$before" = "$(docker image inspect -f '{{.Id}}' kr-dashboard:baseline kr-worker:baseline)"
 smoke baseline
+echo "Restored and verified both baseline image IDs and offline smoke checks"
