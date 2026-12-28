@@ -1,3 +1,4 @@
+import ReleaseControls from './ReleaseControls';
 import type { BuildIdentity } from '@/lib/build-identity';
 
 export default function DeploymentPanel({ build }: { build?: BuildIdentity }) {
@@ -24,9 +25,10 @@ export default function DeploymentPanel({ build }: { build?: BuildIdentity }) {
                 </div>
                 <div className="grid gap-1 py-3 sm:grid-cols-[10rem_1fr]">
                     <dt className="text-gray-600">Versi sync worker</dt>
-                    <dd>Belum terhubung ke informasi versi worker.</dd>
+                    <dd>Identitas worker diperiksa oleh layanan deployment saat pergantian versi.</dd>
                 </div>
             </dl>
+            <ReleaseControls revision={build?.revision} />
         </section>
     );
 }

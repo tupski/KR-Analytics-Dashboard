@@ -73,3 +73,5 @@ docker image load -i "$archive"
 test "$before" = "$(docker image inspect -f '{{.Id}}' kr-dashboard:baseline kr-worker:baseline)"
 smoke baseline
 echo "Restored and verified both baseline image IDs and offline smoke checks"
+
+bash candidate/scripts/ci-settings-release.sh
