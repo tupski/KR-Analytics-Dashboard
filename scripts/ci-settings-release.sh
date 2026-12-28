@@ -2,7 +2,8 @@
 set -euo pipefail
 dir=$(mktemp -d "$RUNNER_TEMP/kr.XXXXXX")
 export KR_RELEASE_DIR="$dir"
-export KR_DEPLOY_TOKEN="$(openssl rand -hex 32)"
+KR_DEPLOY_TOKEN=$(openssl rand -hex 32)
+export KR_DEPLOY_TOKEN
 base=$(git -C baseline rev-parse HEAD)
 next=$(git -C candidate rev-parse HEAD)
 pair() {
@@ -14,34 +15,117 @@ pair() {
     "$(docker image inspect -f '{{.Id}}' "kr-dashboard:$tree")" \
     "$(docker image inspect -f '{{.Id}}' "kr-worker:$tree")"
 }
-pair baseline "$base" > "$dir/state.json.tmp"
+# #3 has no action buttons. Exercise two distinct revisions of the PR UI,
+# with the real PR image as the update target and a local fixture as its predecessor.
+base=$(printf 'isolated-predecessor-%s' "$next" | git hash-object --stdin)
+for service in dashboard worker; do
+  docker build --network none --pull=false -t "kr-$service:fixture" - <<EOF
+FROM kr-$service:candidate
+LABEL org.opencontainers.image.revision=$base
+ENV KR_BUILD_SHA=$base
+EOF
+done
+pair fixture "$base" > "$dir/state.json.tmp"
 printf '{"status":"idle","current":%s}' "$(cat "$dir/state.json.tmp")" > "$dir/state.json"
 pair candidate "$next" > "$dir/candidate.json"
 export KR_WEB_IMAGE="kr-dashboard:$base" KR_WORKER_IMAGE="kr-worker:$base"
+export COMPOSE_PROJECT_NAME="krtest$GITHUB_RUN_ID"
+network="${COMPOSE_PROJECT_NAME}_default"
+docker pull postgres:16-alpine
+docker pull mcr.microsoft.com/playwright:v1.51.1-noble
+npm install --prefix "$dir/browser" --ignore-scripts --no-audit --no-fund playwright-core@1.51.1
+cp candidate/scripts/fixtures/buttons.mjs "$dir/browser/"
+cp candidate/scripts/fixtures/source.mjs "$dir/"
 cat > "$dir/compose.yml" <<'YAML'
+networks:
+  default:
+    internal: true
 services:
+  pg:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: disposable
+  fixture:
+    image: kr-worker:candidate
+    volumes:
+      - ./source.mjs:/tmp/source.mjs:ro
+    command: ["node", "/tmp/source.mjs"]
   dashboard:
     image: ${KR_WEB_IMAGE}
-    network_mode: none
     environment:
-      HOSTNAME: 127.0.0.1
+      HOSTNAME: 0.0.0.0
+      KR_DEPLOY_AGENT: http://agent:9173
+      KR_DEPLOY_TOKEN: ${KR_DEPLOY_TOKEN}
+      NEXT_PUBLIC_SUPABASE_URL: http://fixture:8080
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: dummy
+      SUPABASE_SERVICE_ROLE_KEY: dummy
+      ANALYTICS_DATABASE_URL: postgresql://postgres:disposable@pg:5432/postgres
+    extra_hosts:
+      - "agent:${KR_AGENT_BIND:-127.0.0.1}"
     command: ["node", "server.js"]
   sync-worker:
     image: ${KR_WORKER_IMAGE}
-    network_mode: none
-    command: ["node", "-e", "require('http').createServer((req,res)=>res.end(JSON.stringify({status:'ok',lastSync:{rowsSynced:1}}))).listen(9090)"]
+    environment:
+      LOCAL_DB_HOST: pg
+      LOCAL_DB_USER: postgres
+      LOCAL_DB_PASSWORD: disposable
+      LOCAL_DB_NAME: postgres
+      SUPABASE_URL: http://fixture:8080
+      SUPABASE_SERVICE_ROLE_KEY: dummy
+      SYNC_BATCH_SIZE: "2"
+      SYNC_INTERVAL_MS: "5000"
+    command: ["node", "dist/index.js"]
 YAML
 compose=(docker compose -f "$dir/compose.yml")
-"${compose[@]}" up -d --pull never
+trap 'if [[ -n ${pid:-} ]]; then kill "$pid" || true; fi; "${compose[@]}" down -v' EXIT
+"${compose[@]}" up -d --pull never pg fixture
+test "$(docker network inspect -f '{{.Internal}}' "$network")" = true
+export KR_AGENT_BIND=$(docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' "$network")
+sql() {
+  "${compose[@]}" exec -T pg psql -X -v ON_ERROR_STOP=1 -U postgres -Atc "$1"
+}
+for i in {1..30}; do
+  if "${compose[@]}" exec -T pg pg_isready -U postgres; then break; fi
+  sleep 1
+done
+migrate() {
+  docker run --rm --network "$network" -e ANALYTICS_DATABASE_URL=postgresql://postgres:disposable@pg:5432/postgres \
+    --entrypoint node "kr-dashboard:$1" db/migrate.cjs
+}
+migrate baseline
+migrate candidate
+history=$(sql 'SELECT filename FROM schema_migrations ORDER BY filename')
+test -n "$history"
+test "$history" = "$(find candidate/db/migrations -name '*.sql' -printf '%f\n' | sort)"
+migrate candidate
+test "$history" = "$(sql 'SELECT filename FROM schema_migrations ORDER BY filename')"
+echo 'PostgreSQL 16 migrations verified on ephemeral database'
+"${compose[@]}" up -d --no-deps --pull never dashboard sync-worker
+check_sync() {
+  for i in {1..60}; do
+    if "${compose[@]}" logs --no-color sync-worker | grep -q 'Cycle complete:' &&
+       [[ $(sql "SELECT count(*),sum(cash_amount)::int FROM transactions WHERE NOT is_deleted") == '3|60000' ]] &&
+       [[ $(sql "SELECT sum(transaction_count),sum(total_revenue)::int FROM analytics_daily_revenue WHERE apartment_location='Fixture'") == '3|60000' ]]; then
+      echo 'Worker cycle and PostgreSQL mirror + revenue verified'
+      return
+    fi
+    sleep 1
+  done
+  "${compose[@]}" logs --tail 30 sync-worker fixture
+  exit 1
+}
+check_sync
 node candidate/ops/release-agent.mjs &
 pid=$!
-trap 'kill "$pid" || true; "${compose[@]}" down' EXIT
-sleep 5
+docker run --rm --network "$network" -v "$dir/browser:/checks:ro" \
+  mcr.microsoft.com/playwright:v1.51.1-noble node /checks/buttons.mjs "$base" "$next"
+check_sync
+test "$history" = "$(sql 'SELECT filename FROM schema_migrations ORDER BY filename')"
 node --input-type=module - "$base" "$next" <<'JS'
 import assert from 'node:assert/strict';
 import { writeFileSync, readFileSync } from 'node:fs';
 const [, , base, next] = process.argv;
-const url = 'http://127.0.0.1:9173/release';
+const url = 'http://' + process.env.KR_AGENT_BIND + ':9173/release';
 const headers = { Authorization: 'Bearer ' + process.env.KR_DEPLOY_TOKEN };
 const post = (action, expected, target) => fetch(url, {
   method: 'POST', headers, body: JSON.stringify({action, expected, target})
@@ -63,7 +147,7 @@ async function wait(current, status) {
 }
 assert.equal((await fetch(url)).status, 403);
 assert.equal((await post('update', next, next)).status, 409);
-assert.equal((await post('rollback', base, next)).status, 409);
+assert.equal((await post('rollback', base, base)).status, 409);
 assert.equal((await post('update', base, next)).status, 202);
 assert.equal((await post('update', base, next)).status, 409);
 await wait(next, 'success');
@@ -71,8 +155,8 @@ assert.equal((await post('rollback', next, base)).status, 202);
 await wait(base, 'success');
 // Fail only the candidate worker after replacement. Baseline must recover.
 const path = process.env.KR_RELEASE_DIR + '/compose.yml';
-writeFileSync(path, readFileSync(path,'utf8').replace("require('http')",
-    "if(process.env.KR_BUILD_SHA==='" + next + "')process.exit(1);require('http')"));
+writeFileSync(path, readFileSync(path,'utf8').replace('"node", "dist/index.js"',
+    '"node", "-e", "if(process.env.KR_BUILD_SHA===\'' + next + '\')process.exit(1);require(\'./dist/index.js\')"'));
 assert.equal((await post('update', base, next)).status, 202);
 await wait(base, 'restored');
 console.log('Update, manual rollback and automatic recovery verified offline');
