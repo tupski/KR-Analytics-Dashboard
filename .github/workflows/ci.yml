@@ -11,6 +11,9 @@ on:
     branches: ['**']
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Test & type-check
@@ -34,3 +37,22 @@ jobs:
 
       - name: Run tests
         run: npm test
+
+  rollback:
+    name: Build and restore images
+    if: github.event_name == 'pull_request' && github.base_ref == 'feature/local-analytics-db'
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+          persist-credentials: false
+      - name: Build, smoke test and restore previous pair offline
+        run: bash candidate/scripts/ci-rollback.sh

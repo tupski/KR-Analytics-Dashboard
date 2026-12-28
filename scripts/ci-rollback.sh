@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+set -euo pipefail
+: "${RUNNER_TEMP:?Run on a disposable CI runner}"
+archive="$RUNNER_TEMP/kr-previous.tar"
+for tree in baseline candidate; do
+  sha=$(git -C "$tree" rev-parse HEAD)
+  for service in dashboard worker; do
+    context="$tree"
+    if [[ $service == worker ]]; then
+      context="$tree/sync-worker"
+    fi
+    docker build --label "org.opencontainers.image.revision=$sha" \
+      --build-arg "GIT_SHA=$sha" --build-arg "BUILD_TIME=$(date -u +%FT%TZ)" \
+      -t "kr-$service:$tree" "$context"
+  done
+done
+
+smoke() {
+  local tree=$1
+  local sha
+  sha=$(git -C "$tree" rev-parse HEAD)
+  for service in dashboard worker; do
+    test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "kr-$service:$tree")" = "$sha"
+    if [[ $tree == candidate ]]; then
+      docker run --rm --network none --entrypoint node "kr-$service:$tree" \
+        -e 'if(process.env.KR_BUILD_SHA !== process.argv[1] || !Number.isFinite(Date.parse(process.env.KR_BUILD_TIME))) process.exit(1)' "$sha"
+    fi
+  done
+  docker run --rm --network none --entrypoint node "kr-worker:$tree" --check dist/index.js
+  docker run --rm --network none --entrypoint node "kr-dashboard:$tree" -e '
+    const fs = require("node:fs")
+    console.log("Next build", fs.readFileSync(".next/BUILD_ID","utf8"))
+    process.env.HOSTNAME = "127.0.0.1"
+    require("./server.js")
+    async function check() {
+      for (let attempt=0; attempt<30; attempt++) {
+        try {
+          const res = await fetch("http://127.0.0.1:3000/login")
+          if (!res.ok) throw Error("login " + res.status)
+          const html = await res.text()
+          const assets = [...html.matchAll(/(?:src|href)="(\/_next\/static\/[^"]+)"/g)]
+          if (!assets.some(m => m[1].includes(".js"))) throw Error("Missing JS")
+          for (const [,url] of assets) {
+            const asset = await fetch("http://127.0.0.1:3000" + url)
+            if (!asset.ok || !(await asset.arrayBuffer()).byteLength) throw Error(url)
+          }
+          process.exit(0)
+        } catch (err) {
+          if (attempt === 29) throw err
+          await new Promise(resolve => setTimeout(resolve, 1000))
+        }
+      }
+    }
+    check().catch(err => { console.error(err); process.exit(1) })
+  '
+}
+
+smoke baseline
+docker image save -o "$archive" kr-dashboard:baseline kr-worker:baseline
+before=$(docker image inspect -f '{{.Id}}' kr-dashboard:baseline kr-worker:baseline)
+docker image rm kr-dashboard:baseline kr-worker:baseline
+smoke candidate
+docker image load -i "$archive"
+test "$before" = "$(docker image inspect -f '{{.Id}}' kr-dashboard:baseline kr-worker:baseline)"
+smoke baseline
