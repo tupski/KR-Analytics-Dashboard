@@ -15,6 +15,7 @@ for tree in baseline candidate; do
     if [[ $tree == baseline && $service == dashboard ]] &&
        ! grep -q 'npm ci --prefix sync-worker' "$recipe"; then
       recipe="$RUNNER_TEMP/legacy.Dockerfile"
+      cp candidate/.dockerignore "$recipe.dockerignore"
       sed '/^COPY [.] [.]$/i COPY sync-worker/package.json sync-worker/package-lock.json ./sync-worker/\nRUN npm ci --prefix sync-worker --ignore-scripts' "$context/Dockerfile" > "$recipe"
     fi
     docker build -f "$recipe" --label "org.opencontainers.image.revision=$sha" \
