@@ -14,6 +14,9 @@ RUN npm cache clean --force
 FROM base AS builder
 COPY package.json package-lock.json ./
 COPY --from=deps /app/node_modules ./node_modules
+# Root tsconfig includes worker sources. Keep their dependencies build-only.
+COPY sync-worker/package.json sync-worker/package-lock.json ./sync-worker/
+RUN npm ci --prefix sync-worker --ignore-scripts
 COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
 # Disable stale cache — force fresh compilation every build
@@ -37,3 +40,8 @@ ENV PORT=3000
 ENV HOSTNAME=0.0.0.0
 ENV NODE_ENV=production
 CMD ["node", "db/start.cjs"]
+ARG GIT_SHA=unknown
+ARG BUILD_TIME=unknown
+LABEL org.opencontainers.image.revision=$GIT_SHA \
+      org.opencontainers.image.created=$BUILD_TIME
+ENV KR_BUILD_SHA=$GIT_SHA KR_BUILD_TIME=$BUILD_TIME
