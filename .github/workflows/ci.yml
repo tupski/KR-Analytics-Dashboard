@@ -32,6 +32,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Install sync worker dependencies for root TypeScript checks
+        run: npm ci --prefix sync-worker
+
       - name: Type-check
         run: npm run type-check
 
