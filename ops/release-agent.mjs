@@ -2,7 +2,11 @@
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const exec = promisify(execFile);
 
 const { KR_DEPLOY_TOKEN: token, KR_RELEASE_DIR: dir } = process.env;
 if (!token || token.length < 32 || !dir?.startsWith('/')) throw Error('Missing agent configuration');
@@ -29,18 +33,19 @@ function candidate() {
     return pair.revision === state.current.revision ? null : pair;
 }
 
-function docker(pair, ...args) {
-    return execFileSync('docker', args, {
+async function docker(pair, ...args) {
+    const { stdout } = await exec('docker', args, {
         env: { ...process.env, KR_WEB_IMAGE: "kr-dashboard:" + pair.revision, KR_WORKER_IMAGE: "kr-worker:" + pair.revision },
-        encoding: 'utf8', timeout: 60000, stdio: ['ignore', 'pipe', 'pipe'],
-    }).trim();
+        encoding: 'utf8', timeout: 60000,
+    });
+    return stdout.trim();
 }
 
-function verifyImages(pair) {
+async function verifyImages(pair) {
     for (const service of services) {
         const tag = (service === 'dashboard' ? 'kr-dashboard:' : 'kr-worker:') + pair.revision;
-        if (docker(pair, 'image', 'inspect', '-f', '{{.Id}}', tag) !== pair[service]) throw Error('Tag mismatch');
-        const revision = docker(pair, 'image', 'inspect', '-f',
+        if (await docker(pair, 'image', 'inspect', '-f', '{{.Id}}', tag) !== pair[service]) throw Error('Tag mismatch');
+        const revision = await docker(pair, 'image', 'inspect', '-f',
             '{{index .Config.Labels "org.opencontainers.image.revision"}}', pair[service]);
         if (revision !== pair.revision) throw Error('Revision mismatch');
     }
@@ -50,47 +55,47 @@ function compose(pair, ...args) {
     return docker(pair, 'compose', '-f', dir + '/compose.yml', ...args);
 }
 
-function verifyRunning(pair) {
+async function verifyRunning(pair) {
     for (const service of services) {
-        const id = compose(pair, 'ps', '-q', service);
+        const id = await compose(pair, 'ps', '-q', service);
         if (!/^[0-9a-f]{64}$/.test(id) ||
-            docker(pair, 'inspect', '-f', '{{.Image}}', id) !== pair[service]) throw Error('Image mismatch');
+            await docker(pair, 'inspect', '-f', '{{.Image}}', id) !== pair[service]) throw Error('Image mismatch');
         const worker = service === 'sync-worker';
         const url = worker ? 'http://127.0.0.1:9090/health' : 'http://127.0.0.1:3000/login';
-        docker(pair, 'exec', id, 'node', '-e',
+        await docker(pair, 'exec', id, 'node', '-e',
             'fetch(process.argv[1], {redirect:"error", signal:AbortSignal.timeout(5000)}).then(async r=>{' +
             'if(!r.ok) throw Error(); if(process.argv[2]==="sync-worker"){const h=await r.json();' +
             'if(h.status!=="ok" || !h.lastSync) throw Error()}}).catch(()=>process.exit(1))', url, service);
     }
 }
 
-function activate(pair) {
-    compose(pair, 'up', '-d', '--no-deps', '--no-build', '--pull', 'never', ...services);
+async function activate(pair) {
+    await compose(pair, 'up', '-d', '--no-deps', '--no-build', '--pull', 'never', ...services);
     for (let attempt = 0; attempt < 30; attempt++) {
-        try { verifyRunning(pair); return; }
+        try { await verifyRunning(pair); return; }
         catch (err) {
             if (attempt === 29) throw err;
-            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+            await delay(1000);
         }
     }
 }
 
-function switchPair(target) {
+async function switchPair(target) {
     const { current, previous } = state;
     try {
-        verifyImages(current);
-        verifyImages(target);
-        verifyRunning(current);
+        await verifyImages(current);
+        await verifyImages(target);
+        await verifyRunning(current);
     } catch {
         save({ current, previous, status: 'blocked' });
         return;
     }
     try {
-        activate(target);
+        await activate(target);
         save({ current: target, previous: current, status: 'success' });
     } catch {
         try {
-            activate(current);
+            await activate(current);
             save({ current, previous, status: 'restored' });
         } catch {
             save({ current, previous, status: 'blocked' });
@@ -127,7 +132,7 @@ createServer(async (req, res) => {
         if (!pair || pair.revision !== target || state.current.revision !== expected ||
             pair.schema !== state.current.schema || ['running', 'blocked'].includes(state.status)) return reply(409);
         save({ ...state, status: 'running' });
-        setImmediate(() => switchPair(pair));
+        void switchPair(pair).catch(() => { state.status = 'blocked'; });
         reply(202);
     } catch {
         if (!res.headersSent) reply(400);

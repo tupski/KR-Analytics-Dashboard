@@ -65,6 +65,7 @@ assert.equal((await fetch(url)).status, 403);
 assert.equal((await post('update', next, next)).status, 409);
 assert.equal((await post('rollback', base, next)).status, 409);
 assert.equal((await post('update', base, next)).status, 202);
+assert.equal((await post('update', base, next)).status, 409);
 await wait(next, 'success');
 assert.equal((await post('rollback', next, base)).status, 202);
 await wait(base, 'success');
