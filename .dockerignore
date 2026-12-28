@@ -6,7 +6,11 @@ node_modules
 !README.md
 docs/
 scripts/
-sync-worker/
+sync-worker/*
+!sync-worker/package.json
+!sync-worker/package-lock.json
+!sync-worker/src/
+!sync-worker/scripts/
 supabase-schema/
 # L-2 Security: Exclude all .env files and secret files from Docker build context
 # to prevent them from leaking into image layers.

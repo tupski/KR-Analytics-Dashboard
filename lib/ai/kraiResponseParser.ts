@@ -146,7 +146,7 @@ export function parseKraiResponse(input: KraiParserInput): KraiAIResponse {
         }
 
         // Check for SSE format (has \ndata: lines)
-        if (trimmed.includes('\ndata: ')) {
+        if (trimmed.startsWith('data:') || (!trimmed.startsWith('{') && trimmed.includes('\ndata: '))) {
             return parseSSEInput(trimmed)
         }
 
@@ -312,7 +312,7 @@ export function sanitizeAnswer(text: string): string {
             const trimmed = line.trim()
             // Remove lines that start with "data:" (SSE artifacts)
             if (trimmed.startsWith('data:') && !trimmed.startsWith('data: ')) return false
-            if (trimmed === 'data: [DONE]') return false
+            if (trimmed === 'data: [DONE]' || trimmed === '[DONE]') return false
             if (trimmed.startsWith('data: ') && trimmed.length < 100) {
                 // Only remove if it looks like an SSE data line (starts with data: and has JSON or simple value)
                 return false
