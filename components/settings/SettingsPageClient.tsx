@@ -4,6 +4,8 @@ import { Suspense, useEffect } from 'react';
 import { Settings, Palette } from 'lucide-react';
 import dynamic from 'next/dynamic';
 import SettingsTabs, { useActiveTab } from './SettingsTabs';
+import DeploymentPanel from './DeploymentPanel';
+import type { BuildIdentity } from '@/lib/build-identity';
 import AppSettingsClient from './AppSettingsClient';
 import type { AppSettings } from '@/app/(dashboard)/pengaturan/actions';
 
@@ -11,9 +13,10 @@ const AISettingsPage = dynamic(() => import('@/components/ai/AISettingsPage'), {
 
 interface Props {
     initialSettings: AppSettings;
+    build?: BuildIdentity;
 }
 
-function Inner({ initialSettings }: Props) {
+function Inner({ initialSettings, build }: Props) {
     const activeTab = useActiveTab();
 
     useEffect(() => {
@@ -81,6 +84,7 @@ function Inner({ initialSettings }: Props) {
                     </div>
                 )}
 
+                {activeTab === 'versi' && <DeploymentPanel build={build} />}
                 {activeTab === 'sistem' && (
                     <AISettingsPage section="sistem" />
                 )}

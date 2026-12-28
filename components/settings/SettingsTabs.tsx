@@ -1,7 +1,7 @@
 'use client';
 
 import { useSearchParams, useRouter, usePathname } from 'next/navigation';
-import { Settings, Sparkles, Lightbulb, Palette, Server } from 'lucide-react';
+import { Settings, Sparkles, Lightbulb, Palette, Server, GitBranch } from 'lucide-react';
 
 const TABS = [
     { id: 'umum', label: 'Umum', icon: Settings },
@@ -9,6 +9,7 @@ const TABS = [
     { id: 'insight', label: 'Insight Dashboard', icon: Lightbulb },
     { id: 'tampilan', label: 'Tampilan', icon: Palette },
     { id: 'sistem', label: 'Sistem', icon: Server },
+    { id: 'versi', label: 'Versi & Deployment', icon: GitBranch },
 ] as const;
 
 export type TabId = (typeof TABS)[number]['id'];
@@ -39,6 +40,7 @@ export default function SettingsTabs() {
                     return (
                         <button
                             key={t.id}
+                            aria-current={active ? 'page' : undefined}
                             onClick={() => setTab(t.id)}
                             className={`flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium border-b-2 transition-colors flex-shrink-0 ${active
                                 ? 'border-blue-600 text-blue-700 bg-blue-50/60'
