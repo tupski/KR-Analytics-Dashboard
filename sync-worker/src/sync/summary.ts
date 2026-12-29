@@ -24,27 +24,64 @@ interface SummaryTableRefresh {
 
 // ─── WIB Helpers ─────────────────────────────────────────────────────
 
-function getWibNow(): Date {
-    const now = new Date();
-    return new Date(now.getTime() + 7 * 60 * 60 * 1000);
+const WIB_TIME_ZONE = 'Asia/Jakarta';
+
+/**
+ * Calendar date (YYYY-MM-DD) of an instant in WIB, independent of the
+ * server/session timezone. E.g. 2026-09-30T17:00:00Z is already
+ * 2026-10-01 00:00 in Jakarta, so this returns '2026-10-01' — casting
+ * that instant to ::date in a UTC Postgres session would wrongly give
+ * '2026-09-30'.
+ */
+export function wibDateString(instant: Date): string {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: WIB_TIME_ZONE,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+    }).formatToParts(instant);
+    const part = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+    return `${part('year')}-${part('month')}-${part('day')}`;
+}
+
+/** WIB calendar date `windowDays` before `now`, as a UTC-midnight Date. */
+function getCutoffWibDate(opts: RefreshOptions, now: Date): Date {
+    const days = opts.windowDays ?? DEFAULT_WINDOW_DAYS;
+    const [year, month, day] = wibDateString(now).split('-').map(Number);
+    return new Date(Date.UTC(year, month - 1, day - days));
 }
 
 /** Return YYYY-MM-DD cutoff date string (WIB) */
-function getCutoffDate(opts: RefreshOptions): string {
+export function getCutoffDate(opts: RefreshOptions, now: Date = new Date()): string {
     if (opts.mode === 'full') return '1970-01-01';
-    const days = opts.windowDays ?? DEFAULT_WINDOW_DAYS;
-    const wibDate = getWibNow();
-    wibDate.setDate(wibDate.getDate() - days);
-    return wibDate.toISOString().split('T')[0];
+    return getCutoffWibDate(opts, now).toISOString().split('T')[0];
 }
 
 /** Return YYYYMM integer cutoff for month-based tables */
-function getCutoffYearMonth(opts: RefreshOptions): number {
+export function getCutoffYearMonth(opts: RefreshOptions, now: Date = new Date()): number {
     if (opts.mode === 'full') return 0;
-    const days = opts.windowDays ?? DEFAULT_WINDOW_DAYS;
-    const wibDate = getWibNow();
-    wibDate.setDate(wibDate.getDate() - days);
-    return wibDate.getFullYear() * 100 + (wibDate.getMonth() + 1);
+    const cutoff = getCutoffWibDate(opts, now);
+    return cutoff.getUTCFullYear() * 100 + (cutoff.getUTCMonth() + 1);
+}
+
+/**
+ * First day (YYYY-MM-DD, WIB) of the monthly-summary window.
+ *
+ * The monthly DELETE removes whole months (`year*100+month >= cutoff_ym`),
+ * so every INSERT/UPSERT step must filter from the first day of that same
+ * month. Filtering from the raw cutoff date instead re-inserts a partial
+ * previous month whose rows were never deleted — duplicate key on
+ * analytics_monthly_summary_pkey (seen 2026-12-29: cutoff instant
+ * 2026-09-30T17:00Z = 2026-10-01 WIB, cutoff_ym=202610 deleted nothing,
+ * but the insert window started 2026-09-30 and collided with the existing
+ * September rows).
+ */
+export function getMonthlyWindowStart(opts: RefreshOptions, now: Date = new Date()): string {
+    if (opts.mode === 'full') return '1970-01-01';
+    const cutoffYM = getCutoffYearMonth(opts, now);
+    const year = Math.floor(cutoffYM / 100);
+    const month = String(cutoffYM % 100).padStart(2, '0');
+    return `${year}-${month}-01`;
 }
 
 // ─── Metadata Helper ─────────────────────────────────────────────────
@@ -165,9 +202,9 @@ export async function refreshMonthlySummary(pool: Pool, opts: RefreshOptions): P
     const logId = await startSyncLog(pool, 'analytics_monthly_summary', 'summary');
 
     try {
-        const cutoffDate = getCutoffDate(opts);
+        const monthStart = getMonthlyWindowStart(opts);
         const cutoffYM = getCutoffYearMonth(opts);
-        console.log(`[summary:monthly] Mode=${opts.mode}, cutoff_ym=${cutoffYM}`);
+        console.log(`[summary:monthly] Mode=${opts.mode}, cutoff_ym=${cutoffYM}, window_start=${monthStart}`);
 
         // DELETE window
         const delResult = await pool.query(
@@ -196,7 +233,7 @@ export async function refreshMonthlySummary(pool: Pool, opts: RefreshOptions): P
                   (created_at AT TIME ZONE 'Asia/Jakarta')::DATE
               ) >= $1
             GROUP BY year, month, COALESCE(apartment_location, 'Unknown')
-        `, [cutoffDate]);
+        `, [monthStart]);
         console.log(`[summary:monthly] Revenue rows: ${revResult.rowCount}`);
 
         // ── Step 2: UPSERT expenses from pengeluaran ──
@@ -219,7 +256,7 @@ export async function refreshMonthlySummary(pool: Pool, opts: RefreshOptions): P
                 GROUP BY year, month, COALESCE(apartment_location, 'Unknown')
             ) sub
             WHERE m.year = sub.year AND m.month = sub.month AND m.apartment_location = sub.apartment_location
-        `, [cutoffDate]);
+        `, [monthStart]);
         console.log(`[summary:monthly] Expenses updated: ${expResult.rowCount} rows`);
 
         // Then INSERT rows for months that have expenses but no revenue yet
@@ -245,7 +282,7 @@ export async function refreshMonthlySummary(pool: Pool, opts: RefreshOptions): P
                 SELECT 1 FROM analytics_monthly_summary m
                 WHERE m.year = sub.year AND m.month = sub.month AND m.apartment_location = sub.apartment_location
             )
-        `, [cutoffDate]);
+        `, [monthStart]);
 
         // ── Step 3: UPSERT bills from tagihan_bulanan ──
         // UPDATE existing rows
@@ -271,7 +308,7 @@ export async function refreshMonthlySummary(pool: Pool, opts: RefreshOptions): P
                 GROUP BY year, month, COALESCE(apartment_location, 'Unknown')
             ) sub
             WHERE m.year = sub.year AND m.month = sub.month AND m.apartment_location = sub.apartment_location
-        `, [cutoffDate]);
+        `, [monthStart]);
 
         // INSERT rows for bill-only months
         await pool.query(`
@@ -300,7 +337,7 @@ export async function refreshMonthlySummary(pool: Pool, opts: RefreshOptions): P
                 SELECT 1 FROM analytics_monthly_summary m
                 WHERE m.year = sub.year AND m.month = sub.month AND m.apartment_location = sub.apartment_location
             )
-        `, [cutoffDate]);
+        `, [monthStart]);
 
         // ── Step 4: UPDATE marketing fees from tagihan_fee_lunas_items ──
         // Join to transactions for apartment_location
@@ -325,7 +362,7 @@ export async function refreshMonthlySummary(pool: Pool, opts: RefreshOptions): P
                 GROUP BY year, month, COALESCE(t.apartment_location, 'Unknown')
             ) sub
             WHERE m.year = sub.year AND m.month = sub.month AND m.apartment_location = sub.apartment_location
-        `, [cutoffDate]);
+        `, [monthStart]);
 
         // ── Step 5: Compute net_profit for all affected rows ──
         const profitResult = await pool.query(`
@@ -345,7 +382,7 @@ export async function refreshMonthlySummary(pool: Pool, opts: RefreshOptions): P
         const durationMs = Date.now() - startTime;
 
         await completeSyncLog(pool, logId, 'success', rowsInserted, 0);
-        await updateSummaryMetadata(pool, 'analytics_monthly_summary', rowsInserted, 'ok', null, cutoffDate);
+        await updateSummaryMetadata(pool, 'analytics_monthly_summary', rowsInserted, 'ok', null, monthStart);
 
         console.log(`[summary:monthly] Done: ${rowsInserted} rows in ${durationMs}ms`);
         return { tableName: 'analytics_monthly_summary', rowsInserted, durationMs };
