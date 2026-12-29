@@ -82,22 +82,28 @@ async function activate(pair) {
 
 async function switchPair(target) {
     const { current, previous } = state;
+    console.log('switch', current.revision, '->', target.revision);
     try {
         await verifyImages(current);
         await verifyImages(target);
         await verifyRunning(current);
-    } catch {
+    } catch (err) {
+        console.log('switch blocked before activation:', err.message);
         save({ current, previous, status: 'blocked' });
         return;
     }
     try {
         await activate(target);
         save({ current: target, previous: current, status: 'success' });
-    } catch {
+        console.log('switch success, current', target.revision);
+    } catch (err) {
+        console.log('activation failed, restoring', current.revision + ':', err.message);
         try {
             await activate(current);
             save({ current, previous, status: 'restored' });
-        } catch {
+            console.log('switch restored, current', current.revision);
+        } catch (restoreErr) {
+            console.log('restore failed, blocked:', restoreErr.message);
             save({ current, previous, status: 'blocked' });
         }
     }
