@@ -57,8 +57,35 @@ export async function getReportPeriodSetting(): Promise<ReportPeriodMode> {
  *
  * Returns start (inclusive), end (inclusive), and endExclusiveISO for `<` DB queries.
  */
+/** Jam closing hari bisnis dari Pengaturan (app_settings.closing_hour, default 12). */
+export async function getClosingHourSetting(): Promise<number> {
+    return withEgressCache(
+        'egress:app_settings:closing-hour',
+        CACHE_TTL.DASHBOARD_TODAY,
+        async () => {
+            try {
+                const supabase = createServerClient();
+                const { data } = await supabase
+                    .from('app_settings')
+                    .select('value')
+                    .eq('key', 'closing_hour')
+                    .maybeSingle();
+                const h = Number(data?.value);
+                return Number.isInteger(h) && h >= 0 && h <= 23 ? h : 12;
+            } catch {
+                return 12;
+            }
+        },
+    );
+}
+
+export async function getBusinessDaySetting(): Promise<{ mode: ReportPeriodMode; closingHour: number }> {
+    const [mode, closingHour] = await Promise.all([getReportPeriodSetting(), getClosingHourSetting()]);
+    return { mode, closingHour };
+}
+
 export async function getTodayReportRange(): Promise<{ start: string; end: string; endExclusiveISO: string }> {
-    const mode = await getReportPeriodSetting();
-    const range = getReportPeriodRange({ preset: 'today', mode });
+    const { mode, closingHour } = await getBusinessDaySetting();
+    const range = getReportPeriodRange({ preset: 'today', mode, closingHour });
     return { start: range.startISO, end: range.endISO, endExclusiveISO: range.endExclusiveISO };
 }

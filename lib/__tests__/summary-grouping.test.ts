@@ -74,7 +74,7 @@ describe('occupancy hours mart', () => {
         const { pool, sql } = mockPool();
         await refreshOccupancyHours(pool, { mode: 'window' });
         const insert = sql.find(s => s.includes('INSERT INTO analytics_occupancy_hours'))!;
-        expect(insert).toContain("('hotel_day', 12)");
+        expect(insert).toContain("('hotel_day', $2::int)");
         expect(insert).toContain("('calendar_day', 0)");
         expect(insert).toContain('LEAST(s.stay_end, w.window_end)');
         expect(insert).toContain('GREATEST(s.stay_start, w.window_start)');

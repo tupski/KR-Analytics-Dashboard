@@ -14,16 +14,28 @@ export type BusinessDayMode = 'hotel_day' | 'calendar_day';
 
 export const DEFAULT_BUSINESS_DAY_MODE: BusinessDayMode = 'hotel_day';
 
+/** Default jam closing hari bisnis; nilai aktif diatur di Pengaturan (app_settings.closing_hour). */
+export const DEFAULT_CLOSING_HOUR = 12;
+/** Jam dalam sehari — definisi tetap, bukan parameter operator. */
+export const HOURS_PER_DAY = 24;
+
+export function businessDayLabel(mode: BusinessDayMode, closingHour: number = DEFAULT_CLOSING_HOUR): string {
+    const hh = String(closingHour).padStart(2, '0');
+    return mode === 'hotel_day'
+        ? `Hari Bisnis ${hh}.00–${hh}.00`
+        : 'Hari Kalender 00.00–00.00';
+}
+
 export const BUSINESS_DAY_LABELS: Record<BusinessDayMode, string> = {
-    hotel_day: 'Hari Bisnis 12.00–12.00',
-    calendar_day: 'Hari Kalender 00.00–00.00',
+    hotel_day: businessDayLabel('hotel_day'),
+    calendar_day: businessDayLabel('calendar_day'),
 };
 
 const WIB_OFFSET_MS = 7 * 3_600_000;
 const DAY_MS = 86_400_000;
 
-export function boundaryHour(mode: BusinessDayMode): number {
-    return mode === 'hotel_day' ? 12 : 0;
+export function boundaryHour(mode: BusinessDayMode, closingHour: number = DEFAULT_CLOSING_HOUR): number {
+    return mode === 'hotel_day' ? closingHour : 0;
 }
 
 function pad(n: number): string {
@@ -31,15 +43,15 @@ function pad(n: number): string {
 }
 
 /** Tanggal bisnis (YYYY-MM-DD) dari sebuah instant, label = tanggal mulai jendela. */
-export function businessDateOf(instant: Date, mode: BusinessDayMode): string {
-    const shifted = new Date(instant.getTime() + WIB_OFFSET_MS - boundaryHour(mode) * 3_600_000);
+export function businessDateOf(instant: Date, mode: BusinessDayMode, closingHour: number = DEFAULT_CLOSING_HOUR): string {
+    const shifted = new Date(instant.getTime() + WIB_OFFSET_MS - boundaryHour(mode, closingHour) * 3_600_000);
     return `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())}`;
 }
 
 /** Jendela [start, endExclusive) untuk satu tanggal bisnis. */
-export function businessWindow(businessDate: string, mode: BusinessDayMode): { start: Date; endExclusive: Date } {
+export function businessWindow(businessDate: string, mode: BusinessDayMode, closingHour: number = DEFAULT_CLOSING_HOUR): { start: Date; endExclusive: Date } {
     const [y, m, d] = businessDate.split('-').map(Number);
-    const startMs = Date.UTC(y, m - 1, d, boundaryHour(mode)) - WIB_OFFSET_MS;
+    const startMs = Date.UTC(y, m - 1, d, boundaryHour(mode, closingHour)) - WIB_OFFSET_MS;
     return { start: new Date(startMs), endExclusive: new Date(startMs + DAY_MS) };
 }
 
@@ -58,13 +70,14 @@ export function splitStayByBusinessDay(
     checkin: Date,
     checkout: Date,
     mode: BusinessDayMode,
+    closingHour: number = DEFAULT_CLOSING_HOUR,
 ): StaySegment[] {
     if (!(checkout.getTime() > checkin.getTime())) return [];
     const segments: StaySegment[] = [];
     let cursor = checkin.getTime();
     while (cursor < checkout.getTime()) {
-        const date = businessDateOf(new Date(cursor), mode);
-        const { endExclusive } = businessWindow(date, mode);
+        const date = businessDateOf(new Date(cursor), mode, closingHour);
+        const { endExclusive } = businessWindow(date, mode, closingHour);
         const segEnd = Math.min(endExclusive.getTime(), checkout.getTime());
         segments.push({ businessDate: date, hours: (segEnd - cursor) / 3_600_000 });
         cursor = segEnd;
@@ -73,7 +86,7 @@ export function splitStayByBusinessDay(
 }
 
 /** Okupansi jam-unit satu unit/hari: jam terjual dari 24 jam tersedia. */
-export function unitDayOccupancyPct(soldHours: number, availableHours = 24): number {
+export function unitDayOccupancyPct(soldHours: number, availableHours = HOURS_PER_DAY): number {
     if (availableHours <= 0) return 0;
     return Math.min(100, Math.round((soldHours / availableHours) * 10000) / 100);
 }

@@ -1,5 +1,6 @@
 import { Pool } from 'pg';
 import { updateMetadata } from './metadata';
+import { getSupabaseClient } from '../supabase';
 import { startSyncLog, completeSyncLog } from './logger';
 
 // ─── Types ───────────────────────────────────────────────────────────
@@ -590,12 +591,28 @@ export async function refreshOccupancyDaily(pool: Pool, opts: RefreshOptions): P
 // checkout NULL -> akhir efektif = checkin + rental_duration jam (default 24),
 // konsisten dengan getLiveOccupancy di dashboard.
 
+/** Jam closing dari Pengaturan (app_settings.closing_hour); default 12 bila belum diatur. */
+async function fetchClosingHour(): Promise<number> {
+    try {
+        const { data } = await getSupabaseClient()
+            .from('app_settings')
+            .select('value')
+            .eq('key', 'closing_hour')
+            .maybeSingle();
+        const h = Number((data as { value?: string } | null)?.value);
+        return Number.isInteger(h) && h >= 0 && h <= 23 ? h : 12;
+    } catch {
+        return 12;
+    }
+}
+
 export async function refreshOccupancyHours(pool: Pool, opts: RefreshOptions): Promise<SummaryResult> {
     const startTime = Date.now();
     const logId = await startSyncLog(pool, 'analytics_occupancy_hours', 'summary');
     try {
         const cutoffDate = getCutoffDate(opts);
-        console.log(`[summary:occupancy_hours] Mode=${opts.mode}, cutoff=${cutoffDate}`);
+        const closingHour = await fetchClosingHour();
+        console.log(`[summary:occupancy_hours] Mode=${opts.mode}, cutoff=${cutoffDate}, closingHour=${closingHour}`);
         const delResult = await pool.query(
             'DELETE FROM analytics_occupancy_hours WHERE business_date >= $1::date - 1',
             [cutoffDate]
@@ -604,7 +621,7 @@ export async function refreshOccupancyHours(pool: Pool, opts: RefreshOptions): P
 
         const insResult = await pool.query(`
             WITH modes(mode, boundary_hours) AS (
-                VALUES ('hotel_day', 12), ('calendar_day', 0)
+                VALUES ('hotel_day', $2::int), ('calendar_day', 0)
             ),
             stays AS (
                 SELECT
@@ -661,22 +678,24 @@ export async function refreshOccupancyHours(pool: Pool, opts: RefreshOptions): P
                   AND LEAST(s.stay_end, w.window_end) > GREATEST(s.stay_start, w.window_start)
             )
             INSERT INTO analytics_occupancy_hours
-                (business_date, mode, apartment_location, room_number,
+                (business_date, mode, closing_hour, apartment_location, room_number,
                  sold_hours, turn_count, revenue)
             SELECT
-                business_date, mode, apartment_location, room_number,
+                business_date, mode,
+                CASE WHEN mode = 'hotel_day' THEN $2::int ELSE 0 END,
+                apartment_location, room_number,
                 ROUND(SUM(sold_hours)::numeric, 4),
                 SUM(is_turn)::int,
                 ROUND(SUM(COALESCE(revenue_share, 0))::numeric, 2)
             FROM segments
             GROUP BY business_date, mode, apartment_location, room_number
-            ON CONFLICT (business_date, mode, apartment_location, room_number)
+            ON CONFLICT (business_date, mode, closing_hour, apartment_location, room_number)
             DO UPDATE SET
                 sold_hours = EXCLUDED.sold_hours,
                 turn_count = EXCLUDED.turn_count,
                 revenue = EXCLUDED.revenue,
                 computed_at = NOW()
-        `, [cutoffDate]);
+        `, [cutoffDate, closingHour]);
 
         const rowsInserted = insResult.rowCount ?? 0;
         const durationMs = Date.now() - startTime;

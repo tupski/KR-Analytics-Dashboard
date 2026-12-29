@@ -30,6 +30,8 @@ export interface AppSettings {
     favicon_url: string | null;
     primary_color: string;
     report_period_mode: string;
+    closing_hour: string;
+    occupancy_target_pct: string;
     timezone: string;
     sidebar_behavior: string;
     compact_display: string;
@@ -63,6 +65,8 @@ export async function fetchAppSettings(): Promise<AppSettings> {
             favicon_url: null,
             primary_color: '#2563eb',
             report_period_mode: 'hotel_day',
+            closing_hour: DEFAULTS.CLOSING_HOUR,
+            occupancy_target_pct: DEFAULTS.OCCUPANCY_TARGET_PCT,
             timezone: 'Asia/Jakarta',
             sidebar_behavior: 'default',
             compact_display: 'false',
@@ -77,6 +81,8 @@ export async function fetchAppSettings(): Promise<AppSettings> {
         favicon_url: map.favicon_url || null,
         primary_color: map.primary_color || DEFAULTS.PRIMARY_COLOR,
         report_period_mode: map.report_period_mode || DEFAULTS.REPORT_PERIOD_MODE,
+        closing_hour: map.closing_hour || DEFAULTS.CLOSING_HOUR,
+        occupancy_target_pct: map.occupancy_target_pct || DEFAULTS.OCCUPANCY_TARGET_PCT,
         timezone: map.timezone || DEFAULTS.TIMEZONE,
         sidebar_behavior: map.sidebar_behavior || DEFAULTS.SIDEBAR_BEHAVIOR,
         compact_display: map.compact_display || String(DEFAULTS.COMPACT_DISPLAY),

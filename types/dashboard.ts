@@ -45,6 +45,7 @@ export interface KPIData {
     turnRate: number;
     revenuePerAvailableHour: number;
     mode: 'hotel_day' | 'calendar_day';
+    closingHour: number;
   };
   prev?: {
     transactionCount: number;

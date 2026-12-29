@@ -54,6 +54,8 @@ export interface ReportPeriodInput {
     endDate?: string;
     /** Boundary mode (default: 'hotel_day') */
     mode?: ReportPeriodMode;
+    /** Jam closing hari bisnis mode hotel_day (default dari Pengaturan: 12) */
+    closingHour?: number;
     /** IANA timezone string (default: 'Asia/Jakarta') */
     timezone?: string;
 }
@@ -212,21 +214,20 @@ function hotelDayRange(
     mode: ReportPeriodMode,
     timezone: string,
     label: string,
+    closingHour: number = 12,
 ): ReportPeriodRange {
     const y = date.getFullYear();
     const m = date.getMonth();
     const d = date.getDate();
 
-    const startISO = isoInTimezone(y, m, d, 12, 0, 0, 0, timezone);
+    const startISO = isoInTimezone(y, m, d, closingHour, 0, 0, 0, timezone);
 
     const nextDate = addDays(date, 1);
     const ny = nextDate.getFullYear();
     const nm = nextDate.getMonth();
     const nd = nextDate.getDate();
-    const endISO = isoInTimezone(ny, nm, nd, 11, 59, 59, 999, timezone);
-
-    // Exclusive end = next hotel day start (nextDate @ 12:00:00.000)
-    const endExclusiveISO = isoInTimezone(ny, nm, nd, 12, 0, 0, 0, timezone);
+    const endExclusiveISO = isoInTimezone(ny, nm, nd, closingHour, 0, 0, 0, timezone);
+    const endISO = formatInTimeZone(new Date(endExclusiveISO).getTime() - 1, timezone, "yyyy-MM-dd'T'HH:mm:ss.SSSXXX");
     // Exclusive end date = the day after endDate (the calendar date of endExclusiveISO)
     const endExclusiveDate = format(nextDate, 'yyyy-MM-dd');
 
@@ -259,21 +260,20 @@ function multiDayRange(
     mode: ReportPeriodMode,
     timezone: string,
     label: string,
+    closingHour: number = 12,
 ): ReportPeriodRange {
     if (mode === 'hotel_day') {
         const startY = startDate.getFullYear();
         const startM = startDate.getMonth();
         const startD = startDate.getDate();
-        const startISO = isoInTimezone(startY, startM, startD, 12, 0, 0, 0, timezone);
+        const startISO = isoInTimezone(startY, startM, startD, closingHour, 0, 0, 0, timezone);
 
         const dayAfterEnd = addDays(endDate, 1);
         const endY = dayAfterEnd.getFullYear();
         const endM = dayAfterEnd.getMonth();
         const endD = dayAfterEnd.getDate();
-        const endISO = isoInTimezone(endY, endM, endD, 11, 59, 59, 999, timezone);
-
-        // Exclusive end = day after the period end @ 12:00:00.000 (next hotel day start)
-        const endExclusiveISO = isoInTimezone(endY, endM, endD, 12, 0, 0, 0, timezone);
+        const endExclusiveISO = isoInTimezone(endY, endM, endD, closingHour, 0, 0, 0, timezone);
+        const endISO = formatInTimeZone(new Date(endExclusiveISO).getTime() - 1, timezone, "yyyy-MM-dd'T'HH:mm:ss.SSSXXX");
         const endExclusiveDate = format(dayAfterEnd, 'yyyy-MM-dd');
 
         return {
@@ -369,13 +369,14 @@ export function getReportPeriodRange(
 ): ReportPeriodRange {
     const preset = input?.preset ?? DEFAULT_PRESET;
     const mode = input?.mode ?? DEFAULT_MODE;
+    const closingHour = input?.closingHour ?? 12;
     const timezone = input?.timezone ?? DEFAULT_TIMEZONE;
     const label = PRESET_LABELS[preset];
 
     const zonedNow = getZonedNow(timezone);
     // "Hari ini" = hari bisnis yang sedang berjalan. Mode hotel_day sebelum
     // jam 12.00 masih hari bisnis kemarin (label = tanggal mulai jendela).
-    const now = mode === 'hotel_day' && zonedNow.getHours() < 12
+    const now = mode === 'hotel_day' && zonedNow.getHours() < closingHour
         ? subDays(zonedNow, 1)
         : zonedNow;
 
@@ -383,7 +384,7 @@ export function getReportPeriodRange(
         // ── Single-day presets ──────────────────────────────
         case 'today': {
             if (mode === 'hotel_day') {
-                return hotelDayRange(now, preset, mode, timezone, label);
+                return hotelDayRange(now, preset, mode, timezone, label, closingHour);
             }
             return calendarDayRange(now, preset, mode, timezone, label);
         }
@@ -391,7 +392,7 @@ export function getReportPeriodRange(
         case 'yesterday': {
             const yesterday = subDays(now, 1);
             if (mode === 'hotel_day') {
-                return hotelDayRange(yesterday, preset, mode, timezone, label);
+                return hotelDayRange(yesterday, preset, mode, timezone, label, closingHour);
             }
             return calendarDayRange(yesterday, preset, mode, timezone, label);
         }
@@ -399,17 +400,17 @@ export function getReportPeriodRange(
         // ── Multi-day presets ───────────────────────────────
         case 'last_7_days': {
             const start = subDays(now, 6); // 7 days: today and 6 days before
-            return multiDayRange(start, now, preset, mode, timezone, label);
+            return multiDayRange(start, now, preset, mode, timezone, label, closingHour);
         }
 
         case 'last_30_days': {
             const start = subDays(now, 29); // 30 days: today and 29 days before
-            return multiDayRange(start, now, preset, mode, timezone, label);
+            return multiDayRange(start, now, preset, mode, timezone, label, closingHour);
         }
 
         case 'this_month': {
             const monthStart = startOfMonth(now);
-            return multiDayRange(monthStart, now, preset, mode, timezone, label);
+            return multiDayRange(monthStart, now, preset, mode, timezone, label, closingHour);
         }
 
         case 'last_month': {
@@ -417,7 +418,7 @@ export function getReportPeriodRange(
             const prevMonthRef = subDays(startOfMonth(now), 1);
             const monthStart = startOfMonth(prevMonthRef);
             const monthEnd = endOfMonth(prevMonthRef);
-            return multiDayRange(monthStart, monthEnd, preset, mode, timezone, label);
+            return multiDayRange(monthStart, monthEnd, preset, mode, timezone, label, closingHour);
         }
 
         case 'custom': {
@@ -441,7 +442,7 @@ export function getReportPeriodRange(
                 timezone,
             );
 
-            return multiDayRange(start, end, preset, mode, timezone, label);
+            return multiDayRange(start, end, preset, mode, timezone, label, closingHour);
         }
     }
 }

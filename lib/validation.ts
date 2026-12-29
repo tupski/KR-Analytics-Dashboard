@@ -33,6 +33,14 @@ export const AppSettingsSchema = z.object({
     report_period_mode: z
         .enum(['calendar_day', 'hotel_day'] as const)
         .optional(),
+    closing_hour: z
+        .string()
+        .regex(/^([0-9]|1[0-9]|2[0-3])$/, { message: 'Jam closing harus 0–23' })
+        .optional(),
+    occupancy_target_pct: z
+        .string()
+        .regex(/^(100|[0-9]{1,2})?$/, { message: 'Target okupansi 0–100 atau kosong' })
+        .optional(),
     timezone: z
         .string()
         .min(1, { message: 'Timezone tidak boleh kosong' })

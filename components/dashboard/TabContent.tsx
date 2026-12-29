@@ -205,7 +205,7 @@ export default function TabContent({
                     title={getCardTitle('Okupansi Jam-Unit', filterRangePreset)}
                     value={`${kpiData.avgOccupancy.toFixed(1)}%`}
                     subtitle={kpiData.occupancyHours
-                        ? `${kpiData.occupancyHours.soldHours} dari ${kpiData.occupancyHours.availableHours} jam terjual · ${kpiData.occupancyHours.mode === 'hotel_day' ? '12.00–12.00' : '00.00–00.00'} · turn ${kpiData.occupancyHours.turnRate}/unit`
+                        ? `${kpiData.occupancyHours.soldHours} dari ${kpiData.occupancyHours.availableHours} jam terjual · ${kpiData.occupancyHours.mode === 'hotel_day' ? `${String(kpiData.occupancyHours.closingHour).padStart(2, '0')}.00–${String(kpiData.occupancyHours.closingHour).padStart(2, '0')}.00` : '00.00–00.00'} · turn ${kpiData.occupancyHours.turnRate}/unit`
                         : (kpiData.totalUnits != null ? `${kpiData.occupiedUnits ?? '-'} dari ${kpiData.totalUnits} unit terisi saat ini` : undefined)}
                     semanticType="occupancy"
                     onClick={() => setModalVariant('occupancy')}

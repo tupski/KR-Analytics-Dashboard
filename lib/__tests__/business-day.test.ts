@@ -87,3 +87,15 @@ describe('okupansi jam-unit: potong rentang inap di batas jendela', () => {
         expect(splitStayByBusinessDay(wib('2026-12-29T13:00:00'), wib('2026-12-29T13:00:00'), 'hotel_day')).toEqual([]);
     });
 });
+
+describe('jam closing configurable (Pengaturan)', () => {
+    it('closing 13.00: check-in 12.30 masuk tanggal bisnis kemarin, potong di 13.00', () => {
+        expect(businessDateOf(wib('2026-12-30T12:30:00'), 'hotel_day', 13)).toBe('2026-12-29');
+        const segs = splitStayByBusinessDay(
+            wib('2026-12-29T11:00:00'), wib('2026-12-29T16:00:00'), 'hotel_day', 13);
+        expect(segs).toEqual([
+            { businessDate: '2026-12-28', hours: 2 },
+            { businessDate: '2026-12-29', hours: 3 },
+        ]);
+    });
+});

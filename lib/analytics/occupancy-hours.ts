@@ -73,6 +73,7 @@ export async function getOccupancyHoursTrend(
     endExclusive: string,
     mode: BusinessDayMode = DEFAULT_BUSINESS_DAY_MODE,
     location?: string,
+    closingHour: number = 12,
 ): Promise<OccupancyHoursPoint[]> {
     const units = await totalUnits(location);
     const rows = await queryAnalytics<any>(
@@ -82,11 +83,11 @@ export async function getOccupancyHoursTrend(
                 COALESCE(SUM(revenue), 0)::text AS revenue,
                 COUNT(DISTINCT apartment_location || '|' || room_number)::text AS occupied
          FROM analytics_occupancy_hours
-         WHERE mode = $3 AND business_date >= $1 AND business_date < $2
+         WHERE mode = $3 AND closing_hour = $5 AND business_date >= $1 AND business_date < $2
            AND ($4::text IS NULL OR apartment_location = $4)
          GROUP BY business_date
          ORDER BY business_date`,
-        [startDate, endExclusive, mode, location ?? null],
+        [startDate, endExclusive, mode, location ?? null, mode === 'hotel_day' ? closingHour : 0],
     );
     const byDate = new Map(rows.map(r => [String(r.date).slice(0, 10), r]));
     const points: OccupancyHoursPoint[] = [];
@@ -111,8 +112,9 @@ export async function getOccupancyHoursSummary(
     endExclusive: string,
     mode: BusinessDayMode = DEFAULT_BUSINESS_DAY_MODE,
     location?: string,
+    closingHour: number = 12,
 ): Promise<OccupancyHoursPoint & { days: number }> {
-    const trend = await getOccupancyHoursTrend(startDate, endExclusive, mode, location);
+    const trend = await getOccupancyHoursTrend(startDate, endExclusive, mode, location, closingHour);
     const days = Math.max(1, trend.length);
     const sold = trend.reduce((a, p) => a + p.soldHours, 0);
     const turns = trend.reduce((a, p) => a + p.turnCount, 0);

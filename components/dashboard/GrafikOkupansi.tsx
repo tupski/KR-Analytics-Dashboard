@@ -1,8 +1,8 @@
 'use client';
 
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Cell, ResponsiveContainer } from 'recharts';
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Cell, ReferenceLine, ResponsiveContainer } from 'recharts';
 import { useAppSettings } from '@/lib/contexts/AppSettingsContext';
-import { BUSINESS_DAY_LABELS, type BusinessDayMode } from '@/lib/shared/business-day';
+import { businessDayLabel, type BusinessDayMode } from '@/lib/shared/business-day';
 import type { OccupancyDataPoint } from '@/types/dashboard';
 
 interface GrafikOkupansiProps {
@@ -11,18 +11,6 @@ interface GrafikOkupansiProps {
     isLoading?: boolean;
 }
 
-/** Color per occupancy level */
-function barColor(rate: number): string {
-    if (rate >= 80) return '#10b981'; // emerald-500 — Tinggi
-    if (rate >= 50) return '#f59e0b'; // amber-500  — Sedang
-    return '#ef4444';                 // red-500    — Rendah
-}
-
-function levelLabel(rate: number): string {
-    if (rate >= 80) return 'Tinggi';
-    if (rate >= 50) return 'Sedang';
-    return 'Rendah';
-}
 
 const formatDate = (d: string) =>
     new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short' }).format(new Date(d));
@@ -32,12 +20,12 @@ const formatPct = (v: number) => `${v}%`;
 function CustomTooltip({ active, payload, label }: any) {
     if (!active || !payload?.length) return null;
     const point = payload[0].payload as OccupancyDataPoint;
-    const color = barColor(point.occupancyRate);
+    const color = '#2563eb';
     return (
         <div className="bg-white border border-gray-200 rounded-lg shadow-lg p-3 text-xs">
             <p className="font-semibold text-gray-900 mb-1">{formatDate(label)}</p>
             <p style={{ color }} className="font-medium">
-                Okupansi jam-unit: {point.occupancyRate.toFixed(1)}% ({levelLabel(point.occupancyRate)})
+                Okupansi jam-unit: {point.occupancyRate.toFixed(1)}%
             </p>
             <p className="text-gray-600 mt-0.5">
                 Jam terjual: <strong>{point.soldHours ?? '-'} jam</strong> dari {point.availableHours ?? '-'} jam tersedia
@@ -55,7 +43,9 @@ function CustomTooltip({ active, payload, label }: any) {
 export default function GrafikOkupansi({ data, period = 30, isLoading = false }: GrafikOkupansiProps) {
     const { settings } = useAppSettings();
     const mode = (settings?.report_period_mode as BusinessDayMode) || 'hotel_day';
-    const modeLabel = BUSINESS_DAY_LABELS[mode] ?? BUSINESS_DAY_LABELS.hotel_day;
+    const closingHour = Number(settings?.closing_hour) || 12;
+    const modeLabel = businessDayLabel(mode, closingHour);
+    const targetPct = Number(settings?.occupancy_target_pct) || 0;
     if (isLoading) {
         return (
             <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-4 sm:p-6">
@@ -113,9 +103,13 @@ export default function GrafikOkupansi({ data, period = 30, isLoading = false }:
                     />
                     <Tooltip content={<CustomTooltip />} cursor={{ fill: 'rgba(0,0,0,0.04)' }} />
 
-                    <Bar dataKey="occupancyRate" name="Tingkat Hunian" radius={[3, 3, 0, 0]}>
+                    {targetPct > 0 && (
+                        <ReferenceLine y={targetPct} stroke="#2563eb" strokeDasharray="5 5" strokeWidth={1.5}
+                            label={{ value: `Target ${targetPct}% (Pengaturan)`, position: 'right', fill: '#2563eb', fontSize: 10 }} />
+                    )}
+                    <Bar dataKey="occupancyRate" name="Okupansi Jam-Unit" radius={[3, 3, 0, 0]}>
                         {data.map((entry, index) => (
-                            <Cell key={`cell-${index}`} fill={barColor(entry.occupancyRate)} />
+                            <Cell key={`cell-${index}`} fill="#2563eb" />
                         ))}
                     </Bar>
                 </BarChart>
