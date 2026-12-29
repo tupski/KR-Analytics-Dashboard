@@ -202,9 +202,11 @@ export default function TabContent({
                 />
                 <ClickableKpiCard
                     icon={<TrendingUp className="w-5 h-5" />}
-                    title={getCardTitle('Okupansi', filterRangePreset)}
+                    title={getCardTitle('Okupansi Jam-Unit', filterRangePreset)}
                     value={`${kpiData.avgOccupancy.toFixed(1)}%`}
-                    subtitle={kpiData.totalUnits != null ? `${kpiData.occupiedUnits ?? '-'} dari ${kpiData.totalUnits} unit terisi` : undefined}
+                    subtitle={kpiData.occupancyHours
+                        ? `${kpiData.occupancyHours.soldHours} dari ${kpiData.occupancyHours.availableHours} jam terjual · ${kpiData.occupancyHours.mode === 'hotel_day' ? `${String(kpiData.occupancyHours.closingHour).padStart(2, '0')}.00–${String(kpiData.occupancyHours.closingHour).padStart(2, '0')}.00` : '00.00–00.00'} · turn ${kpiData.occupancyHours.turnRate}/unit`
+                        : (kpiData.totalUnits != null ? `${kpiData.occupiedUnits ?? '-'} dari ${kpiData.totalUnits} unit terisi saat ini` : undefined)}
                     semanticType="occupancy"
                     onClick={() => setModalVariant('occupancy')}
                 />
@@ -246,9 +248,10 @@ export default function TabContent({
                             title="Data Okupansi"
                             columns={[
                                 { key: 'date', label: 'Tanggal', format: 'text' },
-                                { key: 'occupancyRate', label: 'Okupansi', format: 'percentage' },
-                                { key: 'occupiedUnits', label: 'Terisi', format: 'number' },
-                                { key: 'totalUnits', label: 'Total Unit', format: 'number' },
+                                { key: 'occupancyRate', label: 'Okupansi Jam-Unit', format: 'percentage' },
+                                { key: 'soldHours', label: 'Jam Terjual', format: 'number' },
+                                { key: 'availableHours', label: 'Jam Tersedia', format: 'number' },
+                                { key: 'turnCount', label: 'Turn', format: 'number' },
                             ]}
                             rows={occupancyData}
                             defaultCollapsed={true}

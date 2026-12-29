@@ -6,8 +6,9 @@ import { toZonedTime } from 'date-fns-tz';
 // Central helper for report period range calculation.
 //
 // Supports two modes:
-//   calendar_day — 00:00–23:59 WIB (default)
-//   hotel_day    — 12:00 WIB today – 11:59 WIB next day
+//   hotel_day    — 12:00 WIB – 12:00 WIB berikutnya (DEFAULT, closing hotel)
+//   calendar_day — 00:00–00:00 WIB (pilihan kedua)
+// Label tanggal bisnis = tanggal mulai jendela.
 // ============================================================
 
 const TIMEZONE = 'Asia/Jakarta';
@@ -15,16 +16,16 @@ const TIMEZONE = 'Asia/Jakarta';
 export type ReportPeriodMode = 'calendar_day' | 'hotel_day';
 
 export const REPORT_PERIOD_LABELS: Record<ReportPeriodMode, string> = {
-    calendar_day: 'Harian Kalender',
-    hotel_day: 'Jam Hotel',
+    hotel_day: 'Hari Bisnis 12.00–12.00',
+    calendar_day: 'Hari Kalender 00.00–00.00',
 };
 
 export const REPORT_PERIOD_DESCRIPTIONS: Record<ReportPeriodMode, string> = {
-    calendar_day: '00:00 sampai 23:59',
-    hotel_day: '12:00 sampai 11:59 hari berikutnya',
+    hotel_day: '12.00 sampai 12.00 hari berikutnya (default)',
+    calendar_day: '00.00 sampai 00.00 hari berikutnya',
 };
 
-export const DEFAULT_REPORT_PERIOD: ReportPeriodMode = 'calendar_day';
+export const DEFAULT_REPORT_PERIOD: ReportPeriodMode = 'hotel_day';
 
 /**
  * Returns start/end date range for a given date and report period mode.

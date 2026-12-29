@@ -63,6 +63,7 @@ const TABLE_GROUPS: Record<string, string[]> = {
     'analytics_daily_revenue',
     'analytics_monthly_summary',
     'analytics_occupancy_daily',
+    'analytics_occupancy_hours',
     'analytics_expense_summary',
   ],
 };

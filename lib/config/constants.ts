@@ -172,7 +172,11 @@ export const DEFAULTS = {
     /** Default primary color */
     PRIMARY_COLOR: '#2563eb',
     /** Default report period mode */
-    REPORT_PERIOD_MODE: 'calendar_day' as const,
+    REPORT_PERIOD_MODE: 'hotel_day' as const,
+    /** Default jam closing hari bisnis (diatur di Pengaturan) */
+    CLOSING_HOUR: '12',
+    /** Target okupansi jam-unit %; kosong = tanpa garis target */
+    OCCUPANCY_TARGET_PCT: '',
     /** Default timezone */
     TIMEZONE: 'Asia/Jakarta',
     /** Default sidebar behavior */

@@ -47,9 +47,15 @@ export interface LiveOccupancyResult {
 
 export interface DailyOccupancyTrendPoint {
     date: string;
+    /** Okupansi jam-unit (%): jam terjual / jam tersedia. */
     occupancyRate: number;
     occupiedUnits: number;
     totalUnits: number;
+    soldHours?: number;
+    availableHours?: number;
+    turnCount?: number;
+    turnRate?: number;
+    revenuePerAvailableHour?: number;
 }
 
 export interface RoomDayUtilizationItem {
@@ -262,18 +268,35 @@ async function getLiveOccupancyInner(): Promise<LiveOccupancyResult> {
 // Both analytics DB and Supabase fallback use stay-span overlap model.
 // Analytics path preferred, falls back to Supabase.
 // ============================================================
-export async function getDailyOccupancyTrend(days: number = 30): Promise<DailyOccupancyTrendPoint[]> {
+export async function getDailyOccupancyTrend(days: number = 30, mode: 'hotel_day' | 'calendar_day' = 'hotel_day', closingHour: number = 12): Promise<DailyOccupancyTrendPoint[]> {
     // M1 egress: cached 5m per day-count — service-role output, RLS-identical
     // across users. Trend is historical aggregate; short TTL keeps the
     // dashboard chart fresh while deduping the per-load overlap scan.
     return withEgressCache(
-        egressCacheKey('transactions', 'occupancy-trend', String(days)),
+        egressCacheKey('transactions', 'occupancy-hours-trend', String(days), mode, String(closingHour)),
         CACHE_TTL.DASHBOARD_TODAY,
-        async () => getDailyOccupancyTrendInner(days),
+        async () => getDailyOccupancyTrendInner(days, mode, closingHour),
     );
 }
 
-async function getDailyOccupancyTrendInner(days: number = 30): Promise<DailyOccupancyTrendPoint[]> {
+async function getDailyOccupancyTrendInner(days: number = 30, mode: 'hotel_day' | 'calendar_day' = 'hotel_day', closingHour: number = 12): Promise<DailyOccupancyTrendPoint[]> {
+    // ── Mart jam-unit (utama): jam terjual / jam tersedia per hari bisnis ──
+    if (analyticsConfigured()) {
+        try {
+            const { businessDateOf } = await import('@/lib/shared/business-day');
+            const { getOccupancyHoursTrend } = await import('@/lib/analytics/occupancy-hours');
+            const endExclusiveDate = businessDateOf(new Date(Date.now() + 86400000), mode, closingHour);
+            const start = new Date(`${endExclusiveDate}T00:00:00Z`);
+            start.setUTCDate(start.getUTCDate() - days);
+            const points = await getOccupancyHoursTrend(
+                start.toISOString().slice(0, 10), endExclusiveDate, mode, undefined, closingHour);
+            if (points.some(p => p.soldHours > 0)) return points;
+            console.debug('[Occupancy] Mart jam-unit kosong, fallback room-day lama');
+        } catch (error) {
+            console.warn('[occupancy] Mart jam-unit unavailable, fallback:', error);
+        }
+    }
+
     // ── Analytics path (primary) ──────────────────────────────
     if (analyticsConfigured()) {
         try {

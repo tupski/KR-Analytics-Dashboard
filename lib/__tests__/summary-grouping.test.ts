@@ -38,6 +38,20 @@ function groupByClauses(sql: string[]): string[] {
     );
 }
 
+describe('occupancy hours mart', () => {
+    it('menghitung dua mode hari bisnis dengan potong batas jendela', async () => {
+        const { refreshOccupancyHours } = await import('../../sync-worker/src/sync/summary');
+        const { pool, sql } = mockPool();
+        await refreshOccupancyHours(pool, { mode: 'window' });
+        const insert = sql.find(s => s.includes('INSERT INTO analytics_occupancy_hours'))!;
+        expect(insert).toContain("('hotel_day', $2::int)");
+        expect(insert).toContain("('calendar_day', 0)");
+        expect(insert).toContain('LEAST(s.stay_end, w.window_end)');
+        expect(insert).toContain('GREATEST(s.stay_start, w.window_start)');
+        expect(insert).toContain('GROUP BY business_date, mode, apartment_location, room_number');
+    });
+});
+
 describe('summary refresh grouping keys', () => {
     it('monthly summary groups by normalized location in every step', async () => {
         const { pool, sql } = mockPool();
