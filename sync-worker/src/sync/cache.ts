@@ -346,7 +346,7 @@ async function refreshMartWeekdayWeekend(pool: Pool): Promise<void> {
         FROM transactions
         WHERE is_deleted = false
           AND created_at >= CURRENT_DATE - INTERVAL '30 days'
-        GROUP BY apartment_location, CASE WHEN EXTRACT(DOW FROM (created_at AT TIME ZONE 'Asia/Jakarta')::DATE) IN (0, 6) THEN 'weekend' ELSE 'weekday' END
+        GROUP BY COALESCE(apartment_location, 'Unknown'), CASE WHEN EXTRACT(DOW FROM (created_at AT TIME ZONE 'Asia/Jakarta')::DATE) IN (0, 6) THEN 'weekend' ELSE 'weekday' END
         ON CONFLICT ON CONSTRAINT idx_cache_mart_upsert
         DO UPDATE SET
             result       = EXCLUDED.result,

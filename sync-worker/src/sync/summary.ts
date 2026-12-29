@@ -121,7 +121,7 @@ export async function refreshDailyRevenue(pool: Pool, opts: RefreshOptions): Pro
                   (checkin_at AT TIME ZONE 'Asia/Jakarta')::DATE,
                   (created_at AT TIME ZONE 'Asia/Jakarta')::DATE
               ) >= $1
-            GROUP BY date_wib, apartment_location
+            GROUP BY date_wib, COALESCE(apartment_location, 'Unknown')
             ORDER BY date_wib, apartment_location
         `, [cutoffDate]);
 
@@ -151,6 +151,12 @@ export async function refreshDailyRevenue(pool: Pool, opts: RefreshOptions): Pro
 //   - tagihan_bulanan → bills (paid/unpaid counts & amounts)
 //   - tagihan_fee_lunas_items → marketing fees (joined to transactions for location)
 // PK: (year, month, apartment_location)
+//
+// NOTE: every GROUP BY below groups by the NORMALIZED key
+// COALESCE(apartment_location, 'Unknown'), never the raw column. In
+// PostgreSQL, GROUP BY apartment_location resolves to the input column,
+// so NULL and a literal 'Unknown' would form two groups that both insert
+// as 'Unknown' and violate the PK (duplicate key, seen 2026-12-29).
 //
 // ═══════════════════════════════════════════════════════════════════════
 
@@ -189,7 +195,7 @@ export async function refreshMonthlySummary(pool: Pool, opts: RefreshOptions): P
                   (checkin_at AT TIME ZONE 'Asia/Jakarta')::DATE,
                   (created_at AT TIME ZONE 'Asia/Jakarta')::DATE
               ) >= $1
-            GROUP BY year, month, apartment_location
+            GROUP BY year, month, COALESCE(apartment_location, 'Unknown')
         `, [cutoffDate]);
         console.log(`[summary:monthly] Revenue rows: ${revResult.rowCount}`);
 
@@ -210,7 +216,7 @@ export async function refreshMonthlySummary(pool: Pool, opts: RefreshOptions): P
                 FROM pengeluaran
                 WHERE is_deleted = false
                   AND tanggal >= $1::date
-                GROUP BY year, month, apartment_location
+                GROUP BY year, month, COALESCE(apartment_location, 'Unknown')
             ) sub
             WHERE m.year = sub.year AND m.month = sub.month AND m.apartment_location = sub.apartment_location
         `, [cutoffDate]);
@@ -233,7 +239,7 @@ export async function refreshMonthlySummary(pool: Pool, opts: RefreshOptions): P
                 FROM pengeluaran
                 WHERE is_deleted = false
                   AND tanggal >= $1::date
-                GROUP BY year, month, apartment_location
+                GROUP BY year, month, COALESCE(apartment_location, 'Unknown')
             ) sub
             WHERE NOT EXISTS (
                 SELECT 1 FROM analytics_monthly_summary m
@@ -262,7 +268,7 @@ export async function refreshMonthlySummary(pool: Pool, opts: RefreshOptions): P
                 FROM tagihan_bulanan
                 WHERE is_deleted = false
                   AND due_date >= $1::date
-                GROUP BY year, month, apartment_location
+                GROUP BY year, month, COALESCE(apartment_location, 'Unknown')
             ) sub
             WHERE m.year = sub.year AND m.month = sub.month AND m.apartment_location = sub.apartment_location
         `, [cutoffDate]);
@@ -288,7 +294,7 @@ export async function refreshMonthlySummary(pool: Pool, opts: RefreshOptions): P
                 FROM tagihan_bulanan
                 WHERE is_deleted = false
                   AND due_date >= $1::date
-                GROUP BY year, month, apartment_location
+                GROUP BY year, month, COALESCE(apartment_location, 'Unknown')
             ) sub
             WHERE NOT EXISTS (
                 SELECT 1 FROM analytics_monthly_summary m
@@ -316,7 +322,7 @@ export async function refreshMonthlySummary(pool: Pool, opts: RefreshOptions): P
                       (t.checkin_at AT TIME ZONE 'Asia/Jakarta')::DATE,
                       (t.created_at AT TIME ZONE 'Asia/Jakarta')::DATE
                   ) >= $1
-                GROUP BY year, month, apartment_location
+                GROUP BY year, month, COALESCE(t.apartment_location, 'Unknown')
             ) sub
             WHERE m.year = sub.year AND m.month = sub.month AND m.apartment_location = sub.apartment_location
         `, [cutoffDate]);
@@ -390,7 +396,7 @@ export async function refreshExpenseSummary(pool: Pool, opts: RefreshOptions): P
             FROM pengeluaran
             WHERE is_deleted = false
               AND tanggal >= $1::date
-            GROUP BY tanggal, apartment_location, category
+            GROUP BY tanggal, COALESCE(apartment_location, 'Unknown'), COALESCE(category, 'Lainnya')
             ORDER BY tanggal, apartment_location, category
         `, [cutoffDate]);
 
