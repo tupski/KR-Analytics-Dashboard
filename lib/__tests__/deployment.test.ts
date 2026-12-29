@@ -33,3 +33,16 @@ it('requires configuration and forwards only the requested version pair', async 
         action: 'rollback', expected: 'current', target: 'previous',
     }));
 });
+
+it('fails instead of hanging when the super-admin check never resolves', async () => {
+    vi.useFakeTimers();
+    try {
+        vi.mocked(isSuperAdmin).mockReturnValue(new Promise<boolean>(() => { }));
+        const pending = deployment();
+        const assertion = expect(pending).rejects.toThrow('Periksa kembali status rilis');
+        await vi.advanceTimersByTimeAsync(10_000);
+        await assertion;
+    } finally {
+        vi.useRealTimers();
+    }
+});

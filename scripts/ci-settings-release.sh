@@ -77,7 +77,25 @@ services:
     command: ["node", "dist/index.js"]
 YAML
 compose=(docker compose -f "$dir/compose.yml")
-trap 'if [[ -n ${pid:-} ]]; then kill "$pid" || true; fi; "${compose[@]}" down -v' EXIT
+cleanup() {
+  local code=$?
+  if [[ $code -ne 0 ]]; then
+    # A failure without container/agent logs is undiagnosable; dump them
+    # before tearing the fixture down.
+    echo "=== CI fixture failed (exit $code); dumping logs ==="
+    "${compose[@]}" ps -a || true
+    "${compose[@]}" logs --no-color --tail 100 dashboard fixture sync-worker pg || true
+    echo "=== release agent log ==="
+    cat "$dir/agent.log" 2>/dev/null || echo "(no agent log)"
+    echo "=== release state ==="
+    cat "$dir/state.json" 2>/dev/null || echo "(no state.json)"
+    echo "=== end of failure dump ==="
+  fi
+  if [[ -n ${pid:-} ]]; then kill "$pid" || true; fi
+  "${compose[@]}" down -v
+  exit "$code"
+}
+trap cleanup EXIT
 "${compose[@]}" up -d --pull never pg fixture
 test "$(docker network inspect -f '{{.Internal}}' "$network")" = true
 export KR_AGENT_BIND=$(docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' "$network")
@@ -115,8 +133,35 @@ check_sync() {
   exit 1
 }
 check_sync
-node candidate/ops/release-agent.mjs &
+node candidate/ops/release-agent.mjs >"$dir/agent.log" 2>&1 &
 pid=$!
+# Fail fast with evidence if the dashboard container cannot reach the agent
+# on the host gateway (or the auth fixture) before involving Chromium.
+for i in {1..15}; do
+  if kill -0 "$pid" 2>/dev/null && \
+     "${compose[@]}" exec -T dashboard node -e '
+       const agent = fetch(new URL("/release", process.env.KR_DEPLOY_AGENT), {
+         headers: { Authorization: "Bearer " + process.env.KR_DEPLOY_TOKEN },
+         signal: AbortSignal.timeout(3000),
+       });
+       const auth = fetch(process.env.NEXT_PUBLIC_SUPABASE_URL + "/auth/v1/user", {
+         signal: AbortSignal.timeout(3000),
+       });
+       Promise.all([agent, auth]).then(async ([a, b]) => {
+         console.log("agent /release:", a.status, await a.text());
+         console.log("fixture /auth/v1/user:", b.status);
+         if (!a.ok || !b.ok) process.exit(1);
+       }).catch(err => { console.error("reachability check failed:", err.message); process.exit(1); });
+     '; then
+    echo 'Dashboard container reaches release agent and auth fixture'
+    break
+  fi
+  if [[ $i -eq 15 ]]; then
+    echo 'Dashboard container cannot reach release agent/auth fixture; see dump below'
+    exit 1
+  fi
+  sleep 1
+done
 docker run --rm --network "$network" -v "$dir/browser:/checks:ro" \
   mcr.microsoft.com/playwright:v1.51.1-noble node /checks/buttons.mjs "$base" "$next"
 check_sync

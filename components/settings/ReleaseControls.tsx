@@ -5,13 +5,26 @@ import { deployment } from '@/app/(dashboard)/pengaturan/deployment';
 
 type Release = Awaited<ReturnType<typeof deployment>>;
 
+// If the server action request itself never settles (network stall, dashboard
+// restarting mid-request), fall into the retryable error state instead of
+// showing the loading message forever.
+function withTimeout<T>(promise: Promise<T>, ms = 12_000): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    return Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('timeout')), ms);
+        }),
+    ]).finally(() => clearTimeout(timer));
+}
+
 export default function ReleaseControls({ revision }: { revision?: string | null }) {
     const [data, setData] = useState<Release>();
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState(false);
     const refresh = useCallback(async () => {
         try {
-            setData(await deployment());
+            setData(await withTimeout(deployment()));
             setError(false);
         } catch {
             setError(true);
@@ -39,7 +52,7 @@ export default function ReleaseControls({ revision }: { revision?: string | null
         )) return;
         setBusy(true);
         try {
-            setData(await deployment(action, data.current, target));
+            setData(await withTimeout(deployment(action, data.current, target)));
         } catch {
             setError(true);
         } finally {
