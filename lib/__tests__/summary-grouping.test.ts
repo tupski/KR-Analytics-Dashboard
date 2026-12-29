@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+    getCutoffYearMonth,
+    getMonthlyWindowStart,
     refreshDailyRevenue,
     refreshExpenseSummary,
     refreshMonthlySummary,
+    wibDateString,
 } from '../../sync-worker/src/sync/summary';
 
 /**
@@ -20,11 +23,13 @@ import {
  */
 function mockPool() {
     const sql: string[] = [];
-    const query = vi.fn(async (text: string) => {
+    const params: unknown[][] = [];
+    const query = vi.fn(async (text: string, values?: unknown[]) => {
         sql.push(text);
+        params.push(values ?? []);
         return { rows: [{ id: 1, cnt: '0' }], rowCount: 0 };
     });
-    return { pool: { query } as never, sql };
+    return { pool: { query } as never, sql, params };
 }
 
 function groupByClauses(sql: string[]): string[] {
@@ -32,6 +37,20 @@ function groupByClauses(sql: string[]): string[] {
         [...text.matchAll(/GROUP BY ([^\n]+)/g)].map((m) => m[1].trim()),
     );
 }
+
+describe('occupancy hours mart', () => {
+    it('menghitung dua mode hari bisnis dengan potong batas jendela', async () => {
+        const { refreshOccupancyHours } = await import('../../sync-worker/src/sync/summary');
+        const { pool, sql } = mockPool();
+        await refreshOccupancyHours(pool, { mode: 'window' });
+        const insert = sql.find(s => s.includes('INSERT INTO analytics_occupancy_hours'))!;
+        expect(insert).toContain("('hotel_day', $2::int)");
+        expect(insert).toContain("('calendar_day', 0)");
+        expect(insert).toContain('LEAST(s.stay_end, w.window_end)');
+        expect(insert).toContain('GREATEST(s.stay_start, w.window_start)');
+        expect(insert).toContain('GROUP BY business_date, mode, apartment_location, room_number');
+    });
+});
 
 describe('summary refresh grouping keys', () => {
     it('monthly summary groups by normalized location in every step', async () => {
@@ -68,16 +87,49 @@ describe('summary refresh grouping keys', () => {
     });
 });
 
-describe('occupancy hours mart', () => {
-    it('menghitung dua mode hari bisnis dengan potong batas jendela', async () => {
-        const { refreshOccupancyHours } = await import('../../sync-worker/src/sync/summary');
-        const { pool, sql } = mockPool();
-        await refreshOccupancyHours(pool, { mode: 'window' });
-        const insert = sql.find(s => s.includes('INSERT INTO analytics_occupancy_hours'))!;
-        expect(insert).toContain("('hotel_day', $2::int)");
-        expect(insert).toContain("('calendar_day', 0)");
-        expect(insert).toContain('LEAST(s.stay_end, w.window_end)');
-        expect(insert).toContain('GREATEST(s.stay_start, w.window_start)');
-        expect(insert).toContain('GROUP BY business_date, mode, apartment_location, room_number');
+/**
+ * Regression test for the second 2026-12-29 duplicate-key failure.
+ *
+ * Production log: cutoff instant 2026-09-30T17:00:00Z (= 2026-10-01
+ * 00:00 WIB), cutoff_ym=202610, DELETE removed 0 rows — then the insert
+ * steps filtered from the cutoff cast to ::date in a UTC session
+ * (2026-09-30), re-inserting September groups that still existed.
+ * The monthly insert window must start on the first WIB day of the
+ * cutoff month, aligned with the month-based DELETE.
+ */
+describe('monthly summary timezone cutoff', () => {
+    it('maps the boundary instant to the WIB calendar date', () => {
+        expect(wibDateString(new Date('2026-09-30T17:00:00.000Z'))).toBe('2026-10-01');
+        expect(wibDateString(new Date('2026-09-30T16:59:59.000Z'))).toBe('2026-09-30');
+    });
+
+    it('starts the monthly window on 2026-10-01 for that cutoff', () => {
+        // 90 days after the 2026-10-01 WIB cutoff, at WIB midnight.
+        const now = new Date('2026-12-29T17:00:00.000Z');
+        expect(getCutoffYearMonth({ mode: 'window' }, now)).toBe(202610);
+        expect(getMonthlyWindowStart({ mode: 'window' }, now)).toBe('2026-10-01');
+    });
+
+    it('passes the month-start window to every monthly step', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-12-29T17:00:00.000Z'));
+        try {
+            const { pool, sql, params } = mockPool();
+            await refreshMonthlySummary(pool, { mode: 'window' });
+
+            const monthlyParams = params.filter((_, i) =>
+                /analytics_monthly_summary|FROM transactions|FROM pengeluaran|FROM tagihan/.test(sql[i]),
+            );
+            // DELETE + net-profit + count use cutoff_ym; all data steps
+            // must use the aligned month start, never 2026-09-30.
+            expect(monthlyParams).toContainEqual([202610]);
+            const dateParams = monthlyParams.flat().filter(
+                (value): value is string => typeof value === 'string',
+            );
+            expect(dateParams.length).toBeGreaterThan(0);
+            expect(new Set(dateParams)).toEqual(new Set(['2026-10-01']));
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });
