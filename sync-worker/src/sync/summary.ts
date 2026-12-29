@@ -574,6 +574,124 @@ export async function refreshOccupancyDaily(pool: Pool, opts: RefreshOptions): P
     }
 }
 
+
+// ═══════════════════════════════════════════════════════════════════════
+// 4b. analytics_occupancy_hours — okupansi jam-unit, dua mode hari bisnis
+// ═══════════════════════════════════════════════════════════════════════
+//
+// Grain: (business_date, mode, apartment_location, room_number).
+// mode hotel_day (default): jendela 12.00–12.00 WIB.
+// mode calendar_day: jendela 00.00–00.00 WIB. Keduanya dihitung sekaligus
+// supaya pilihan mode di UI tidak butuh refresh ulang.
+// Label business_date = tanggal MULAI jendela (check-in 02.00 -> kemarin
+// pada mode hotel_day). Rentang inap dipotong di batas jendela:
+// sold_hours proporsional, revenue dialokasikan proporsional jam segmen,
+// turn_count = stay yang check-in di jendela itu.
+// checkout NULL -> akhir efektif = checkin + rental_duration jam (default 24),
+// konsisten dengan getLiveOccupancy di dashboard.
+
+export async function refreshOccupancyHours(pool: Pool, opts: RefreshOptions): Promise<SummaryResult> {
+    const startTime = Date.now();
+    const logId = await startSyncLog(pool, 'analytics_occupancy_hours', 'summary');
+    try {
+        const cutoffDate = getCutoffDate(opts);
+        console.log(`[summary:occupancy_hours] Mode=${opts.mode}, cutoff=${cutoffDate}`);
+        const delResult = await pool.query(
+            'DELETE FROM analytics_occupancy_hours WHERE business_date >= $1::date - 1',
+            [cutoffDate]
+        );
+        console.log(`[summary:occupancy_hours] Deleted ${delResult.rowCount} rows`);
+
+        const insResult = await pool.query(`
+            WITH modes(mode, boundary_hours) AS (
+                VALUES ('hotel_day', 12), ('calendar_day', 0)
+            ),
+            stays AS (
+                SELECT
+                    COALESCE(t.apartment_location, 'Unknown') AS apartment_location,
+                    COALESCE(t.room_number, 'Unknown') AS room_number,
+                    COALESCE(t.checkin_at, t.created_at) AS stay_start,
+                    COALESCE(
+                        t.checkout_at,
+                        COALESCE(t.checkin_at, t.created_at)
+                            + (COALESCE(NULLIF(t.rental_duration, 0), 24) || ' hours')::interval
+                    ) AS stay_end,
+                    COALESCE(t.cash_amount, 0) + COALESCE(t.transfer_amount, 0) AS revenue
+                FROM transactions t
+                WHERE t.is_deleted = false
+                  AND t.room_number IS NOT NULL
+                  AND COALESCE(t.checkin_at, t.created_at) IS NOT NULL
+            ),
+            segments AS (
+                SELECT
+                    m.mode,
+                    gs.business_date::date AS business_date,
+                    s.apartment_location,
+                    s.room_number,
+                    EXTRACT(EPOCH FROM (
+                        LEAST(s.stay_end, w.window_end) - GREATEST(s.stay_start, w.window_start)
+                    )) / 3600.0 AS sold_hours,
+                    CASE WHEN s.stay_start >= w.window_start AND s.stay_start < w.window_end
+                         THEN 1 ELSE 0 END AS is_turn,
+                    s.revenue
+                        * (EXTRACT(EPOCH FROM (
+                            LEAST(s.stay_end, w.window_end) - GREATEST(s.stay_start, w.window_start)
+                          )) / NULLIF(EXTRACT(EPOCH FROM (s.stay_end - s.stay_start)), 0))
+                        AS revenue_share
+                FROM stays s
+                CROSS JOIN modes m
+                CROSS JOIN LATERAL generate_series(
+                    ((s.stay_start AT TIME ZONE 'Asia/Jakarta')
+                        - (m.boundary_hours || ' hours')::interval)::date,
+                    ((s.stay_end AT TIME ZONE 'Asia/Jakarta')
+                        - (m.boundary_hours || ' hours')::interval
+                        - interval '1 microsecond')::date,
+                    '1 day'::interval
+                ) AS gs(business_date)
+                CROSS JOIN LATERAL (
+                    SELECT
+                        ((gs.business_date::date + (m.boundary_hours || ' hours')::interval)
+                            AT TIME ZONE 'Asia/Jakarta') AS window_start,
+                        ((gs.business_date::date + interval '1 day'
+                            + (m.boundary_hours || ' hours')::interval)
+                            AT TIME ZONE 'Asia/Jakarta') AS window_end
+                ) w
+                WHERE s.stay_end > s.stay_start
+                  AND gs.business_date::date >= $1::date - 1
+                  AND LEAST(s.stay_end, w.window_end) > GREATEST(s.stay_start, w.window_start)
+            )
+            INSERT INTO analytics_occupancy_hours
+                (business_date, mode, apartment_location, room_number,
+                 sold_hours, turn_count, revenue)
+            SELECT
+                business_date, mode, apartment_location, room_number,
+                ROUND(SUM(sold_hours)::numeric, 4),
+                SUM(is_turn)::int,
+                ROUND(SUM(COALESCE(revenue_share, 0))::numeric, 2)
+            FROM segments
+            GROUP BY business_date, mode, apartment_location, room_number
+            ON CONFLICT (business_date, mode, apartment_location, room_number)
+            DO UPDATE SET
+                sold_hours = EXCLUDED.sold_hours,
+                turn_count = EXCLUDED.turn_count,
+                revenue = EXCLUDED.revenue,
+                computed_at = NOW()
+        `, [cutoffDate]);
+
+        const rowsInserted = insResult.rowCount ?? 0;
+        const durationMs = Date.now() - startTime;
+        await completeSyncLog(pool, logId, 'success', rowsInserted, 0);
+        await updateSummaryMetadata(pool, 'analytics_occupancy_hours', rowsInserted, 'ok', null, cutoffDate);
+        console.log(`[summary:occupancy_hours] Done: ${rowsInserted} rows in ${durationMs}ms`);
+        return { tableName: 'analytics_occupancy_hours', rowsInserted, durationMs };
+    } catch (err) {
+        const errorMsg = err instanceof Error ? err.message : String(err);
+        await completeSyncLog(pool, logId, 'error', 0, 0, errorMsg).catch(() => { });
+        await updateSummaryMetadata(pool, 'analytics_occupancy_hours', 0, 'error', errorMsg, null).catch(() => { });
+        throw err;
+    }
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 // 5. refreshAllSummaries — run all 4 in sequence
 // ═══════════════════════════════════════════════════════════════════════
@@ -595,6 +713,7 @@ export async function refreshAllSummaries(pool: Pool, opts: RefreshOptions): Pro
         { tableName: 'analytics_monthly_summary', fn: refreshMonthlySummary },
         { tableName: 'analytics_expense_summary', fn: refreshExpenseSummary },
         { tableName: 'analytics_occupancy_daily', fn: refreshOccupancyDaily },
+        { tableName: 'analytics_occupancy_hours', fn: refreshOccupancyHours },
     ];
 
     const results: SummaryResult[] = [];

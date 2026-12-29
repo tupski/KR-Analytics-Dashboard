@@ -172,7 +172,7 @@ export const DEFAULTS = {
     /** Default primary color */
     PRIMARY_COLOR: '#2563eb',
     /** Default report period mode */
-    REPORT_PERIOD_MODE: 'calendar_day' as const,
+    REPORT_PERIOD_MODE: 'hotel_day' as const,
     /** Default timezone */
     TIMEZONE: 'Asia/Jakarta',
     /** Default sidebar behavior */

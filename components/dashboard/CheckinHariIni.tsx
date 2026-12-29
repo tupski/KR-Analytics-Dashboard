@@ -20,7 +20,7 @@ interface CheckinHariIniProps {
  */
 export default function CheckinHariIni({ items, isLoading = false }: CheckinHariIniProps) {
     const { settings } = useAppSettings();
-    const periodMode: ReportPeriodMode = (settings?.report_period_mode as ReportPeriodMode) || 'calendar_day';
+    const periodMode: ReportPeriodMode = (settings?.report_period_mode as ReportPeriodMode) || 'hotel_day';
     const periodDesc = REPORT_PERIOD_DESCRIPTIONS[periodMode];
     const [selectedTx, setSelectedTx] = useState<CheckinItem | null>(null);
     const [modalOpen, setModalOpen] = useState(false);

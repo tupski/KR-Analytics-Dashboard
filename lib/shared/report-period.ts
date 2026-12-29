@@ -11,8 +11,9 @@ import { subDays, addDays, startOfMonth, endOfMonth, format } from 'date-fns';
 //   - lib/dashboard/periods.ts      (async DB-backed boundaries)
 //
 // Supports two modes:
-//   calendar_day — 00:00:00.000 – 23:59:59.999 (default)
-//   hotel_day    — 12:00:00.000 today – 11:59:59.999 next day
+//   hotel_day    — 12:00:00.000 – 12:00:00.000 next day (DEFAULT, closing hotel)
+//   calendar_day — 00:00:00.000 – 00:00:00.000 next day (pilihan kedua)
+// Label tanggal bisnis = tanggal MULAI jendela (lihat lib/shared/business-day.ts).
 //
 // All calculations use date-fns-tz for proper timezone handling.
 // No manual offset arithmetic.
@@ -51,7 +52,7 @@ export interface ReportPeriodInput {
     startDate?: string;
     /** End date as YYYY-MM-DD (required when preset = 'custom') */
     endDate?: string;
-    /** Boundary mode (default: 'calendar_day') */
+    /** Boundary mode (default: 'hotel_day') */
     mode?: ReportPeriodMode;
     /** IANA timezone string (default: 'Asia/Jakarta') */
     timezone?: string;
@@ -98,7 +99,7 @@ export interface ReportPeriodRange {
 
 const DEFAULT_TIMEZONE = 'Asia/Jakarta';
 const DEFAULT_PRESET: PeriodPreset = 'today';
-const DEFAULT_MODE: ReportPeriodMode = 'calendar_day';
+const DEFAULT_MODE: ReportPeriodMode = 'hotel_day';
 
 /** Indonesian labels for each preset. */
 const PRESET_LABELS: Record<PeriodPreset, string> = {
@@ -371,7 +372,12 @@ export function getReportPeriodRange(
     const timezone = input?.timezone ?? DEFAULT_TIMEZONE;
     const label = PRESET_LABELS[preset];
 
-    const now = getZonedNow(timezone);
+    const zonedNow = getZonedNow(timezone);
+    // "Hari ini" = hari bisnis yang sedang berjalan. Mode hotel_day sebelum
+    // jam 12.00 masih hari bisnis kemarin (label = tanggal mulai jendela).
+    const now = mode === 'hotel_day' && zonedNow.getHours() < 12
+        ? subDays(zonedNow, 1)
+        : zonedNow;
 
     switch (preset) {
         // ── Single-day presets ──────────────────────────────

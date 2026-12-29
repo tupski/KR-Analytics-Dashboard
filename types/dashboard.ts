@@ -36,6 +36,16 @@ export interface KPIData {
   occupiedUnits?: number;
   /** Location breakdown for occupancy detail modal */
   locationBreakdown?: KpiLocationBreakdown[];
+  /** Okupansi jam-unit periode aktif + mode hari bisnisnya. */
+  occupancyHours?: {
+    rate: number;
+    soldHours: number;
+    availableHours: number;
+    turnCount: number;
+    turnRate: number;
+    revenuePerAvailableHour: number;
+    mode: 'hotel_day' | 'calendar_day';
+  };
   prev?: {
     transactionCount: number;
     revenue: number;
@@ -60,9 +70,15 @@ export type RevenueFilter = 'daily' | 'weekly' | 'monthly' | 'yearly';
 // Occupancy Data
 export interface OccupancyDataPoint {
   date: string;
+  /** Okupansi jam-unit: jam terjual / jam tersedia (%). */
   occupancyRate: number;
   occupiedUnits: number;
   totalUnits: number;
+  soldHours?: number;
+  availableHours?: number;
+  turnCount?: number;
+  turnRate?: number;
+  revenuePerAvailableHour?: number;
 }
 
 // Check-in Data

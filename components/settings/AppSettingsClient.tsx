@@ -278,10 +278,10 @@ export default function AppSettingsClient({ initialSettings, mode }: Props) {
                             onChange={(e) => setSettings(prev => ({ ...prev, report_period_mode: e.target.value }))}
                             className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none bg-white"
                         >
-                            <option value="calendar_day">00:00 - 23:59</option>
-                            <option value="hotel_day">12:00 - 11:59 hari berikutnya</option>
+                            <option value="hotel_day">12.00 - 12.00 hari berikutnya (default, closing hotel)</option>
+                            <option value="calendar_day">00.00 - 00.00 hari berikutnya (kalender)</option>
                         </select>
-                        <p className="text-xs text-gray-500 mt-1">Mengubah mode akan memengaruhi rentang tanggal pada laporan harian.</p>
+                        <p className="text-xs text-gray-500 mt-1">Label tanggal = tanggal mulai jendela (check-in 02.00 masuk tanggal bisnis kemarin pada mode 12.00). Mengubah mode memengaruhi KPI, grafik okupansi jam-unit, dan laporan harian.</p>
                     </div>
 
                     {/* Timezone */}

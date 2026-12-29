@@ -383,8 +383,32 @@ export async function fetchKPIData(
         // Uses centralized getLiveOccupancy() for consistency across dashboard + unit pages.
         const liveOccupancy = await getLiveOccupancy();
         const currentlyOccupiedCount = liveOccupancy.ditempati;
-        const avgOccupancy = liveOccupancy.occupancyRate;
         const availableUnits = liveOccupancy.tersedia;
+
+        // Okupansi periode = jam-unit (jam terjual / jam tersedia) per hari
+        // bisnis mode aktif; status ditempati/tersedia tetap real-time.
+        let occupancyHours: KPIData['occupancyHours'];
+        try {
+            const { businessDateOf } = await import('@/lib/shared/business-day');
+            const { getOccupancyHoursSummary } = await import('@/lib/analytics/occupancy-hours');
+            const startBiz = businessDateOf(new Date(actualDayStart), mode);
+            const endBiz = businessDateOf(new Date(new Date(actualDayEnd).getTime() + 1), mode);
+            const s = await getOccupancyHoursSummary(startBiz, endBiz, mode);
+            if (s.availableHours > 0) {
+                occupancyHours = {
+                    rate: s.occupancyRate,
+                    soldHours: s.soldHours,
+                    availableHours: s.availableHours,
+                    turnCount: s.turnCount,
+                    turnRate: s.turnRate,
+                    revenuePerAvailableHour: s.revenuePerAvailableHour,
+                    mode,
+                };
+            }
+        } catch (err) {
+            console.warn('[Dashboard fetchKPIData] Mart jam-unit belum tersedia:', err);
+        }
+        const avgOccupancy = occupancyHours?.rate ?? liveOccupancy.occupancyRate;
 
         const result: KPIData = {
             revenueToday: periodRevenue,
@@ -395,6 +419,7 @@ export async function fetchKPIData(
             transactionCount: periodTransactionCount,
             totalUnits: liveOccupancy.totalRooms,
             occupiedUnits: liveOccupancy.ditempati,
+            occupancyHours,
             locationBreakdown: liveOccupancy.locationBreakdown.map(loc => ({
                 location: loc.name,
                 totalUnits: loc.totalRooms,
@@ -755,9 +780,10 @@ export async function fetchOccupancyData(
         const start = new Date(range.start);
         const end = new Date(range.end);
         const diffDays = Math.max(1, Math.round((end.getTime() - start.getTime()) / 86400000) + 1);
-        return getDailyOccupancyTrend(diffDays);
+        return getDailyOccupancyTrend(diffDays, mode);
     }
-    return getDailyOccupancyTrend(days);
+    const { getReportPeriodSetting } = await import('@/lib/get-report-period-setting');
+    return getDailyOccupancyTrend(days, await getReportPeriodSetting());
 }
 
 /**

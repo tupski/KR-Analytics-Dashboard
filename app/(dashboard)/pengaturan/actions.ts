@@ -62,7 +62,7 @@ export async function fetchAppSettings(): Promise<AppSettings> {
             logo_url: null,
             favicon_url: null,
             primary_color: '#2563eb',
-            report_period_mode: 'calendar_day',
+            report_period_mode: 'hotel_day',
             timezone: 'Asia/Jakarta',
             sidebar_behavior: 'default',
             compact_display: 'false',

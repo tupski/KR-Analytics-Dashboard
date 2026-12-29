@@ -60,7 +60,8 @@ export interface DateFilterParams {
 // Delegates to the central getReportPeriodRange().
 // ============================================================
 export function getHotelDayRange(): DateRangeResult {
-    const now = toZonedTime(new Date(), TIMEZONE);
+    const zoned = toZonedTime(new Date(), TIMEZONE);
+    const now = zoned.getHours() < 12 ? subDays(zoned, 1) : zoned;
     const range = getReportPeriodRange(now, 'hotel_day');
     const todayStr = format(now, 'yyyy-MM-dd');
     return {
@@ -76,11 +77,13 @@ export function getHotelDayRange(): DateRangeResult {
 // getDateRange(filter, mode?)
 //
 // Returns start/end/label for a named date filter.
-// mode defaults to calendar_day (00:00–23:59 WIB).
+// mode defaults to hotel_day (12:00–12:00 WIB); calendar_day = 00:00–00:00.
 // When mode = hotel_day, boundaries shift to 12:00–11:59.
 // ============================================================
 export function getDateRange(filter: DateFilter, mode: ReportPeriodMode = DEFAULT_REPORT_PERIOD): DateRangeResult {
-    const now = toZonedTime(new Date(), TIMEZONE);
+    const zoned = toZonedTime(new Date(), TIMEZONE);
+    // Hari bisnis berjalan: mode hotel_day sebelum 12.00 masih hari kemarin.
+    const now = mode === 'hotel_day' && zoned.getHours() < 12 ? subDays(zoned, 1) : zoned;
 
     switch (filter) {
         case 'today': {
