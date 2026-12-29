@@ -166,9 +166,10 @@ KR_WEB_IMAGE="kr-dashboard:$SHA" KR_WORKER_IMAGE="kr-worker:$SHA" \
   docker compose up -d --no-deps --no-build --pull never dashboard sync-worker
 
 echo "== Verifikasi…"
+DASH_PORT=$(grep -E '^DASHBOARD_PORT=' .env | tail -1 | cut -d= -f2- || true)
 ok=""
 for _ in $(seq 1 30); do
-  if curl -fsS -o /dev/null "http://127.0.0.1:${DASHBOARD_PORT:-3031}/login" \
+  if curl -fsS -o /dev/null "http://127.0.0.1:${DASH_PORT:-3031}/login" \
      && docker exec kr-sync-worker node -e \
        'fetch("http://127.0.0.1:9090/health").then(r=>r.json()).then(h=>process.exit(h.status==="ok"?0:1)).catch(()=>process.exit(1))'; then
     ok=1; break

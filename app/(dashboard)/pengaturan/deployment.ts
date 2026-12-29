@@ -77,7 +77,8 @@ const LATEST_CACHE_MS = 5 * 60_000;
 
 export async function checkLatestRelease(): Promise<LatestRelease> {
     if (!await isSuperAdmin()) throw new Error('Akses ditolak');
-    if (latestCache && Date.now() - latestCache.at < LATEST_CACHE_MS) return latestCache.value;
+    const cacheTtl = latestCache?.value ? LATEST_CACHE_MS : 30_000;
+    if (latestCache && Date.now() - latestCache.at < cacheTtl) return latestCache.value;
     const repo = process.env.KR_UPDATE_REPO || 'tupski/KR-Analytics-Dashboard';
     const branch = process.env.KR_UPDATE_BRANCH || 'feature/local-analytics-db';
     let value: LatestRelease = null;
