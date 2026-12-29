@@ -120,7 +120,6 @@ export default function GrafikOkupansi({ data, period = 30, isLoading = false }:
                     </Bar>
                 </BarChart>
             </ResponsiveContainer>
-            </div>
         </div>
     );
 }
