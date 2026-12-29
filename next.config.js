@@ -98,7 +98,11 @@ const nextConfig = {
               "base-uri 'self'",
               "form-action 'self'",
               "frame-ancestors 'none'",
-              "upgrade-insecure-requests",
+              // NOTE: no "upgrade-insecure-requests" here. Sent unconditionally
+              // it makes browsers on a plain-http origin (CI fixture, internal
+              // 127.0.0.1 deployment) rewrite every asset URL to https, where
+              // nothing listens, so the page never hydrates. Middleware adds
+              // the directive per-request only when the request is https.
             ].join('; '),
           },
           // Prevent the page from being embedded in iframes

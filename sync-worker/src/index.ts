@@ -30,7 +30,6 @@ async function runSyncCycle() {
 
         // Sync transactions
         const txResult = await syncTransactions(pool, supabase);
-        lastSyncResult = txResult;
         console.log(`[sync] transactions: ${txResult.rowsSynced} synced, ${txResult.rowsDeleted} deleted in ${txResult.durationMs}ms`);
 
         // Sync pengeluaran
@@ -68,8 +67,11 @@ async function runSyncCycle() {
 
         const totalSynced = txResult.rowsSynced + pResult.rowsSynced + tbResult.rowsSynced + flResult.parent.rowsSynced + flResult.items.rowsSynced;
         const totalDeleted = txResult.rowsDeleted + pResult.rowsDeleted + tbResult.rowsDeleted + flResult.parent.rowsDeleted + flResult.items.rowsDeleted;
+        // Release readiness requires all mirror, summary and cache stages to succeed.
+        lastSyncResult = txResult;
         console.log(`[sync] Cycle complete: total ${totalSynced} synced, ${totalDeleted} deleted`);
     } catch (error) {
+        lastSyncResult = null;
         console.error('[sync] Cycle failed:', error);
     } finally {
         isSyncing = false;
