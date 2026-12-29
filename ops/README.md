@@ -1,32 +1,123 @@
-# Staged release controls (isolated rehearsal)
+# Versi & Deployment — alur update tanpa repot
 
-The Settings tab uses super_admin server actions. With KR_DEPLOY_AGENT and
-KR_DEPLOY_TOKEN unset the tab remains informational. The operator runs a
-single Node 22 agent outside the web container on a trusted private interface
-(default loopback, port 9173). Keep its Docker access, Compose file and
-release directory inaccessible to the web process. Use a private authenticated
-transport and a random shared token of at least 32 bytes. Only the agent
-needs KR_RELEASE_DIR (absolute path). Set KR_AGENT_BIND only on an isolated
-network. Never expose the agent publicly.
+Tujuan: operator tidak perlu SSH/pull/build manual setiap ada update, tetapi
+**tidak ada update yang terpasang otomatis**. Semua switch versi menunggu
+klik super_admin di **Pengaturan → Versi & Deployment**.
 
-The operator supplies compose.yml in that directory with services dashboard
-and sync-worker, using KR_WEB_IMAGE and KR_WORKER_IMAGE for image references.
-Use a dedicated Compose project and a single worker. Override both migration
-entrypoints with node server.js and node dist/index.js. This flow supports
-only pre-approved same-schema pairs. Validate schema compatibility and
-preserve offline copies before staging. Schema is an operator attestation,
-not a live migration check. Keep this agent disabled for production until
-the production baseline and worker integration are rehearsed independently.
+## Alur sehari-hari (setelah aktivasi sekali)
 
-Stage local kr-dashboard:<sha> and kr-worker:<sha> images with OCI revision
-labels and immutable image IDs. Only the trusted operator stages artifacts.
-candidate.json contains a pair with revision (40 lowercase hex), schema
-(compatibility identifier), dashboard and sync-worker (full sha256: IDs).
-Initial state.json contains current (a pair), previous (null) and status
-(idle). Replace candidate.json atomically. The CI fixture shows the format.
-The agent never accepts a user-selected image, command or branch.
+1. Buka **Pengaturan → Versi & Deployment**. Di atas tampil commit terpasang
+   + waktu build. Di bawah ada indikator dari GitHub: *Sudah versi terbaru*
+   atau *Update tersedia* (commit, pesan, tanggal).
+2. Klik **Periksa update** untuk memeriksa ulang (opsional).
+3. Klik **Siapkan update**. Release agent di server mengambil commit terbaru
+   branch rilis (`feature/local-analytics-db`), membangun pasangan image
+   dashboard + sync worker, dan menyimpannya sebagai kandidat. Dashboard
+   yang berjalan **tidak diganti** pada tahap ini. Progress tampil di panel;
+   build di VPS kecil bisa beberapa menit.
+4. Setelah status *Update siap dipasang*, klik **Update** dan konfirmasi.
+   Dashboard + worker diganti bersamaan ke pasangan image commit yang sama,
+   lalu diverifikasi (login dashboard + health worker). Bila verifikasi
+   gagal, agent otomatis memulihkan pasangan sebelumnya.
+5. **Rollback** memasang kembali pasangan image sebelumnya dengan cara yang
+   sama. Hanya satu versi sebelumnya yang disimpan.
 
-On interruption or failed recovery, reconcile both running IDs and their
-health with the saved state before the operator resets blocked status.
-During a dashboard restart reopen Settings if the browser disconnects.
-Recovery covers images, not data written during a worker cycle.
+Bila update mengubah struktur database (ada migrasi baru), panel menampilkan
+peringatan dan checkbox persetujuan. Migrasi dijalankan dashboard versi baru
+saat start (`db/start.cjs`). Rollback mengembalikan image lama, **tetapi
+perubahan database tidak ikut dibatalkan** — migrasi yang aditif (tabel/kolom
+baru) biasanya aman untuk kode lama, migrasi destruktif tidak.
+
+## Aktivasi sekali jalan di VPS
+
+Prasyarat: stack sedang jalan dari checkout ini (default
+`/www/docker/kr-analytics-dashboard`), Node 20+ dan Docker di host, akses
+root/sudo. Jalankan **sekali**:
+
+```bash
+cd /www/docker/kr-analytics-dashboard
+git pull origin feature/local-analytics-db
+sudo bash ops/activate.sh /www/docker/kr-analytics-dashboard --yes
+```
+
+Script itu (lihat `ops/activate.sh` untuk detail persisnya):
+
+1. Men-tag image yang sedang jalan sebagai `kr-dashboard:pre-activation-<waktu>`
+   dan `kr-worker:pre-activation-<waktu>` (jalan pulang manual).
+2. Membangun pasangan image dari commit checkout saat ini, ditag
+   `kr-dashboard:<commit>` / `kr-worker:<commit>` dengan identitas versi
+   (`GIT_SHA`/`BUILD_TIME`) — inilah yang membuat commit + waktu build tampil
+   di panel.
+3. Menulis state agent di `/opt/kr-analytics-release/` (`state.json`,
+   `candidate.json`, `agent.env`, salinan `release-agent.mjs`; mode 600,
+   folder 700).
+4. Menambahkan `KR_DEPLOY_AGENT` + `KR_DEPLOY_TOKEN` (token acak 32 byte) ke
+   `.env` dashboard, dengan backup `.env.bak-<waktu>`.
+5. Memasang systemd service `kr-release-agent` dan menjalankannya. Agent
+   hanya bind ke gateway bridge Docker dashboard (port 9173), **bukan** ke
+   internet; dashboard menjangkaunya lewat `host.docker.internal`.
+6. Me-recreate container dashboard + worker dari pasangan image baru
+   (Postgres tidak disentuh), lalu memverifikasi `/login` dan health worker.
+
+Verifikasi manual setelahnya:
+
+```bash
+systemctl status kr-release-agent
+docker ps --format '{{.Names}} {{.Status}}'   # kr-dashboard harus (healthy)
+```
+
+Lalu buka Pengaturan → Versi & Deployment: commit terpasang harus sama
+dengan `git rev-parse HEAD` di checkout, status rilis *Siap*.
+
+Script aman dijalankan ulang (mis. gateway Docker berubah karena network
+dibuat ulang): token dan versi sebelumnya dipertahankan.
+
+## Keamanan & batasan
+
+- Hanya **super_admin** yang bisa melihat status/meminta prepare/update/
+  rollback (server action memeriksa role sebelum menghubungi agent).
+- Agent hanya menerima token Bearer yang sama dengan di `.env`, hanya dari
+  bridge Docker, dan tidak pernah menerima image/branch/repo/command dari
+  user. Repo + branch rilis tetap dari konfigurasi agent
+  (`KR_REPO_URL`, `KR_RELEASE_BRANCH` di `/opt/kr-analytics-release/agent.env`).
+- Agent berjalan sebagai root karena butuh akses Docker — akses Docker pada
+  dasarnya setara root di host. Karena itu token dan folder release harus
+  tetap 600/700, dan port 9173 jangan pernah dibuka ke publik. Periksa
+  firewall VPS tidak membuka 9173.
+- Pasangan image diverifikasi dua kali: ID image + label revision OCI saat
+  staging dan sebelum switch, lalu image container yang benar-benar jalan +
+  health setelah switch. Switch yang gagal memulihkan pasangan sebelumnya;
+  status `blocked` berarti perlu pemeriksaan operator sebelum switch lain
+  (samakan container yang jalan dengan `state.json`).
+- Prepare membangun image dari branch rilis apa adanya. Artinya siapa pun
+  yang bisa push/merge ke branch itu pada dasarnya bisa menyiapkan kode yang
+  akan dipasang saat operator klik Update. Jaga akses branch tersebut;
+  indikator update menampilkan pesan commit agar operator bisa menilai dulu.
+- Build saat prepare memakai CPU/RAM VPS yang sama dengan production.
+  Dashboard lama tetap melayani selama build, tetapi di VPS kecil build bisa
+  membuat respons melambat sementara. Siapkan update di jam sepi bila perlu.
+- Indikator *Update tersedia* membaca API GitHub (repo publik). Bila repo
+  dibuat private atau GitHub tidak terjangkau, indikator menampilkan
+  *Tidak bisa memeriksa* — tombol Siapkan update tetap bekerja karena agent
+  memakai git langsung.
+- Rollback hanya satu generasi. Image lama di luar pasangan
+  current/previous tidak dibersihkan otomatis; bersihkan berkala dengan
+  `docker image prune` secara sadar (jangan hapus tag commit current/previous).
+
+## Deploy manual (cadangan)
+
+Bila agent belum aktif atau status `blocked`, cara lama tetap berlaku.
+Sertakan identitas versi agar panel akurat:
+
+```bash
+cd /www/docker/kr-analytics-dashboard
+git pull origin feature/local-analytics-db
+export KR_BUILD_SHA=$(git rev-parse HEAD) KR_BUILD_TIME=$(date -u +%FT%TZ)
+docker compose build dashboard sync-worker
+docker compose up -d dashboard sync-worker
+```
+
+Setelah deploy manual seperti ini, state agent tidak lagi cocok dengan
+container yang jalan — jalankan ulang `ops/activate.sh ... --yes` untuk
+menyelaraskan (versi manual itu menjadi current, versi agent sebelumnya
+menjadi previous/rollback).

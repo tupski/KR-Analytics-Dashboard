@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+# Aktivasi sekali jalan: tombol Update/Rollback di Pengaturan > Versi & Deployment.
+#
+# Yang dilakukan script ini (sekali saja, sebagai root di VPS):
+#   1. Build pasangan image dashboard+worker dari commit checkout saat ini,
+#      ditag kr-dashboard:<commit> / kr-worker:<commit> + identitas versi.
+#   2. Tulis state awal release agent di /opt/kr-analytics-release (mode 600).
+#   3. Pasang + jalankan systemd service kr-release-agent (bind hanya ke
+#      gateway bridge Docker, token acak, tidak terekspos ke internet).
+#   4. Tambahkan KR_DEPLOY_AGENT/KR_DEPLOY_TOKEN ke .env dashboard.
+#   5. Recreate container dashboard+worker dari pasangan image itu dan
+#      verifikasi login + health worker. Postgres tidak disentuh.
+#
+# Sesudah ini update cukup dari Pengaturan: Periksa -> Siapkan -> Update.
+# Script aman dijalankan ulang (token & versi sebelumnya dipertahankan).
+set -euo pipefail
+
+APP_DIR="${1:-/www/docker/kr-analytics-dashboard}"
+RELEASE_DIR="${KR_RELEASE_DIR:-/opt/kr-analytics-release}"
+BRANCH="${KR_RELEASE_BRANCH:-feature/local-analytics-db}"
+REPO_URL="${KR_REPO_URL:-https://github.com/tupski/KR-Analytics-Dashboard.git}"
+
+if [[ "${2:-}" != "--yes" && "${1:-}" != "--yes" ]]; then
+  echo "Script ini akan rebuild + recreate container dashboard & sync-worker (postgres aman)."
+  echo "Jalankan lagi dengan --yes bila sudah yakin:"
+  echo "  sudo bash ops/activate.sh $APP_DIR --yes"
+  exit 1
+fi
+[[ "$APP_DIR" == "--yes" ]] && APP_DIR=/www/docker/kr-analytics-dashboard
+
+cd "$APP_DIR"
+command -v docker >/dev/null || { echo "docker tidak ditemukan"; exit 1; }
+command -v node >/dev/null || { echo "node tidak ditemukan di host (butuh Node 20+)"; exit 1; }
+[[ -f docker-compose.yml && -f .env ]] || { echo "docker-compose.yml/.env tidak ada di $APP_DIR"; exit 1; }
+[[ -f ops/release-agent.mjs ]] || { echo "ops/release-agent.mjs tidak ada — pull branch terbaru dulu"; exit 1; }
+
+SHA=$(git rev-parse HEAD)
+[[ "$SHA" =~ ^[a-f0-9]{40}$ ]] || { echo "Commit checkout tidak valid: $SHA"; exit 1; }
+echo "== Commit terpasang: $SHA"
+
+# Gateway bridge Docker tempat dashboard berada: agent bind ke sini saja,
+# sehingga hanya container di bridge itu yang bisa menjangkaunya.
+GATEWAY=$(docker inspect kr-dashboard \
+  --format '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' 2>/dev/null || true)
+if [[ -z "$GATEWAY" ]]; then
+  echo "Container kr-dashboard tidak ditemukan / gateway kosong."
+  echo "Pastikan stack sedang jalan (docker compose up -d) lalu ulangi."
+  exit 1
+fi
+echo "== Agent akan bind ke gateway Docker: $GATEWAY:9173 (bukan internet)"
+
+mkdir -p "$RELEASE_DIR"
+chmod 700 "$RELEASE_DIR"
+
+# Token: pakai ulang bila sudah ada agar .env lama tetap cocok.
+if [[ -f "$RELEASE_DIR/agent.env" ]] && grep -q '^KR_DEPLOY_TOKEN=' "$RELEASE_DIR/agent.env"; then
+  TOKEN=$(grep '^KR_DEPLOY_TOKEN=' "$RELEASE_DIR/agent.env" | head -1 | cut -d= -f2-)
+else
+  TOKEN=$(openssl rand -hex 32)
+fi
+
+# Tag image yang sedang jalan sebagai jalan pulang aktivasi.
+STAMP=$(date +%Y%m%d%H%M%S)
+for pair in "kr-dashboard dashboard" "kr-sync-worker worker"; do
+  set -- $pair
+  current_image=$(docker inspect "$1" --format '{{.Image}}' 2>/dev/null || true)
+  if [[ -n "$current_image" ]]; then
+    docker tag "$current_image" "kr-$2:pre-activation-$STAMP"
+    echo "== Image lama $1 ditag kr-$2:pre-activation-$STAMP"
+  fi
+done
+
+echo "== Build pasangan image $SHA (dashboard lalu worker)…"
+BUILD_TIME=$(date -u +%FT%TZ)
+docker build --build-arg "GIT_SHA=$SHA" --build-arg "BUILD_TIME=$BUILD_TIME" \
+  -t "kr-dashboard:$SHA" .
+docker build --build-arg "GIT_SHA=$SHA" --build-arg "BUILD_TIME=$BUILD_TIME" \
+  -t "kr-worker:$SHA" ./sync-worker
+
+# Identitas skema harus sama persis dengan hitungan agent (hash folder migrasi).
+SCHEMA=$(node -e '
+  const { createHash } = require("node:crypto");
+  const fs = require("node:fs");
+  const hash = createHash("sha256");
+  for (const name of fs.readdirSync("db/migrations").filter(n => n.endsWith(".sql")).sort()) {
+    hash.update(name + "\0");
+    hash.update(fs.readFileSync("db/migrations/" + name));
+    hash.update("\0");
+  }
+  console.log("mig-" + hash.digest("hex").slice(0, 16));
+')
+DASH_ID=$(docker image inspect -f '{{.Id}}' "kr-dashboard:$SHA")
+WORK_ID=$(docker image inspect -f '{{.Id}}' "kr-worker:$SHA")
+CURRENT_JSON="{\"revision\":\"$SHA\",\"schema\":\"$SCHEMA\",\"dashboard\":\"$DASH_ID\",\"sync-worker\":\"$WORK_ID\"}"
+
+# Pertahankan "previous" lama bila aktivasi diulang pada commit yang sama.
+PREVIOUS_JSON=null
+if [[ -f "$RELEASE_DIR/state.json" ]]; then
+  PREVIOUS_JSON=$(node -e '
+    try {
+      const s = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+      console.log(JSON.stringify(s.current.revision === process.argv[2] ? (s.previous ?? null) : s.current));
+    } catch { console.log("null"); }
+  ' "$RELEASE_DIR/state.json" "$SHA")
+fi
+printf '{"current":%s,"previous":%s,"status":"idle"}' "$CURRENT_JSON" "$PREVIOUS_JSON" \
+  > "$RELEASE_DIR/state.json.tmp"
+printf '%s' "$CURRENT_JSON" > "$RELEASE_DIR/candidate.json.tmp"
+chmod 600 "$RELEASE_DIR/state.json.tmp" "$RELEASE_DIR/candidate.json.tmp"
+mv "$RELEASE_DIR/state.json.tmp" "$RELEASE_DIR/state.json"
+mv "$RELEASE_DIR/candidate.json.tmp" "$RELEASE_DIR/candidate.json"
+
+cp ops/release-agent.mjs "$RELEASE_DIR/release-agent.mjs"
+cat > "$RELEASE_DIR/agent.env" <<EOF
+KR_DEPLOY_TOKEN=$TOKEN
+KR_RELEASE_DIR=$RELEASE_DIR
+KR_AGENT_BIND=$GATEWAY
+KR_COMPOSE_FILE=$APP_DIR/docker-compose.yml
+KR_REPO_DIR=$RELEASE_DIR/repo
+KR_REPO_URL=$REPO_URL
+KR_RELEASE_BRANCH=$BRANCH
+EOF
+chmod 600 "$RELEASE_DIR/agent.env"
+
+# Dashboard membaca KR_DEPLOY_* dari .env (env_file di compose).
+cp .env ".env.bak-$STAMP"
+chmod 600 ".env.bak-$STAMP"
+for kv in "KR_DEPLOY_AGENT=http://host.docker.internal:9173" "KR_DEPLOY_TOKEN=$TOKEN"; do
+  key="${kv%%=*}"
+  if grep -q "^$key=" .env; then
+    sed -i "s|^$key=.*|$kv|" .env
+  else
+    printf '\n%s\n' "$kv" >> .env
+  fi
+done
+chmod 600 .env
+echo "== .env diperbarui (backup: .env.bak-$STAMP)"
+
+cat > /etc/systemd/system/kr-release-agent.service <<EOF
+[Unit]
+Description=KR Analytics release agent (update/rollback pasangan image)
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+EnvironmentFile=$RELEASE_DIR/agent.env
+ExecStart=$(command -v node) $RELEASE_DIR/release-agent.mjs
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable --now kr-release-agent.service
+sleep 2
+systemctl is-active --quiet kr-release-agent.service || {
+  echo "Agent gagal start. Cek: journalctl -u kr-release-agent -n 50"
+  exit 1
+}
+echo "== Release agent aktif (systemd: kr-release-agent)"
+
+echo "== Recreate dashboard + worker dari pasangan image $SHA…"
+KR_WEB_IMAGE="kr-dashboard:$SHA" KR_WORKER_IMAGE="kr-worker:$SHA" \
+  docker compose up -d --no-deps --no-build --pull never dashboard sync-worker
+
+echo "== Verifikasi…"
+ok=""
+for _ in $(seq 1 30); do
+  if curl -fsS -o /dev/null "http://127.0.0.1:${DASHBOARD_PORT:-3031}/login" \
+     && docker exec kr-sync-worker node -e \
+       'fetch("http://127.0.0.1:9090/health").then(r=>r.json()).then(h=>process.exit(h.status==="ok"?0:1)).catch(()=>process.exit(1))'; then
+    ok=1; break
+  fi
+  sleep 2
+done
+if [[ -z "$ok" ]]; then
+  echo "Verifikasi gagal. Container lama bisa dipulihkan dengan:"
+  echo "  KR_WEB_IMAGE=kr-dashboard:pre-activation-$STAMP KR_WORKER_IMAGE=kr-worker:pre-activation-$STAMP docker compose up -d --no-deps dashboard sync-worker"
+  echo "Log: docker compose logs --tail 50 dashboard sync-worker"
+  exit 1
+fi
+curl -fsS -H "Authorization: Bearer $TOKEN" "http://$GATEWAY:9173/release" >/dev/null \
+  && echo "== Agent menjawab di $GATEWAY:9173"
+
+cat <<EOF
+
+Selesai. Buka Pengaturan > Versi & Deployment:
+  - Commit terpasang harus $SHA
+  - Status rilis: Siap
+  - Update berikutnya: Periksa update -> Siapkan update -> Update
+  - Rollback memakai pasangan image sebelumnya yang tersimpan.
+
+Catatan: bila network Docker dibuat ulang dan gateway berubah, jalankan
+script ini lagi (token & versi sebelumnya dipertahankan).
+EOF

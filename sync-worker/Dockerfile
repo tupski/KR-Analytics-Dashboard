@@ -12,8 +12,9 @@ RUN chown -R node:node /app
 USER node
 
 EXPOSE 9090
+# 127.0.0.1, bukan localhost (bisa resolve ke IPv6 ::1 -> unhealthy palsu).
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
-  CMD wget --no-verbose --tries=1 --spider http://localhost:9090/health || exit 1
+  CMD wget --no-verbose --tries=1 --spider http://127.0.0.1:9090/health || exit 1
 CMD ["node", "dist/index.js"]
 ARG GIT_SHA=unknown
 ARG BUILD_TIME=unknown

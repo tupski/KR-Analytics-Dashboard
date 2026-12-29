@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { isSuperAdmin } from '@/lib/supabase/auth';
-import { deployment } from '@/app/(dashboard)/pengaturan/deployment';
+import { checkLatestRelease, deployment } from '@/app/(dashboard)/pengaturan/deployment';
 
 vi.mock('@/lib/supabase/auth', () => ({ isSuperAdmin: vi.fn() }));
 
@@ -15,6 +15,7 @@ it('blocks non-admin requests before contacting the agent', async () => {
     const request = vi.fn();
     vi.stubGlobal('fetch', request);
     await expect(deployment('update')).rejects.toThrow('Akses ditolak');
+    await expect(checkLatestRelease()).rejects.toThrow('Akses ditolak');
     expect(request).not.toHaveBeenCalled();
 });
 
@@ -30,8 +31,41 @@ it('requires configuration and forwards only the requested version pair', async 
     expect(request).not.toHaveBeenCalled();
     await deployment('rollback', 'current', 'previous');
     expect(request.mock.calls[0][1].body).toBe(JSON.stringify({
-        action: 'rollback', expected: 'current', target: 'previous',
+        action: 'rollback', expected: 'current', target: 'previous', acknowledgeSchema: false,
     }));
+});
+
+it('forwards prepare and explicit schema acknowledgement', async () => {
+    vi.mocked(isSuperAdmin).mockResolvedValue(true);
+    vi.stubEnv('KR_DEPLOY_AGENT', 'http://localhost:9173');
+    vi.stubEnv('KR_DEPLOY_TOKEN', 'fixture');
+    const request = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ status: 'preparing' }) });
+    vi.stubGlobal('fetch', request);
+    await deployment('prepare', 'current');
+    expect(JSON.parse(request.mock.calls[0][1].body)).toEqual({
+        action: 'prepare', expected: 'current', target: '', acknowledgeSchema: false,
+    });
+    await deployment('update', 'current', 'candidate', true);
+    expect(JSON.parse(request.mock.calls[1][1].body).acknowledgeSchema).toBe(true);
+});
+
+it('reports the latest release commit and fails soft when GitHub is unreachable', async () => {
+    vi.mocked(isSuperAdmin).mockResolvedValue(true);
+    const sha = 'a'.repeat(40);
+    const request = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+            sha,
+            commit: { message: 'feat: sesuatu\n\nbody', committer: { date: '2026-12-30T00:00:00Z' } },
+        }),
+    });
+    vi.stubGlobal('fetch', request);
+    expect(await checkLatestRelease()).toEqual({
+        revision: sha, message: 'feat: sesuatu', committedAt: '2026-12-30T00:00:00Z',
+    });
+    expect(request.mock.calls[0][0]).toContain(
+        'api.github.com/repos/tupski/KR-Analytics-Dashboard/commits/feature%2Flocal-analytics-db',
+    );
 });
 
 it('fails instead of hanging when the super-admin check never resolves', async () => {
