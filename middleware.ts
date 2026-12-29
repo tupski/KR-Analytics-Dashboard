@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { createServerClient } from '@supabase/ssr';
+import { isHttpsRequest } from '@/lib/https-request';
 
 /**
  * Set anti-cache headers on a NextResponse.
@@ -22,6 +23,20 @@ function redirectWithNoCache(url: URL): NextResponse {
 }
 
 /**
+ * Add CSP upgrade-insecure-requests only on https responses. The static CSP
+ * in next.config.js deliberately omits it: on a plain-http origin (CI
+ * fixture, internal deployment) the directive rewrites asset URLs to https
+ * where nothing listens and the page never hydrates. Browsers enforce every
+ * CSP header present, so this directive-only header composes with the main
+ * policy from next.config.js.
+ */
+function applyUpgradeInsecureRequests(request: NextRequest, response: NextResponse): void {
+    if (isHttpsRequest(request)) {
+        response.headers.set('Content-Security-Policy', 'upgrade-insecure-requests');
+    }
+}
+
+/**
  * Middleware untuk auth protection.
  * - Redirect ke /login jika belum auth
  * - Check role super_admin untuk akses dashboard
@@ -35,6 +50,7 @@ export async function middleware(request: NextRequest) {
     if (pathname === '/login') {
         const response = NextResponse.next();
         setNoCacheHeaders(response);
+        applyUpgradeInsecureRequests(request, response);
         return response;
     }
 
@@ -187,6 +203,7 @@ export async function middleware(request: NextRequest) {
         return redirectResponse;
     }
 
+    applyUpgradeInsecureRequests(request, response);
     return response;
 }
 
@@ -198,10 +215,11 @@ export const config = {
          * - _next/image (image optimization files)
          * - favicon.ico (favicon file)
          * - public files (public folder)
-         * - /login (login page)
          * - /api/auth/* (auth API routes: login, register, etc.)
          * - /api/debug/* (debug endpoints)
+         * (/login intentionally matches: the handler returns early for it,
+         * and it still needs the https-only CSP upgrade directive.)
          */
-        '/((?!_next/static|_next/image|favicon.ico|api/auth/|api/debug/|login|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+        '/((?!_next/static|_next/image|favicon.ico|api/auth/|api/debug/|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
     ],
 };
