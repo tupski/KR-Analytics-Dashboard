@@ -188,7 +188,7 @@ export default function AIChatFullscreen({ conversationId, forceNew }: Props) {
 
     // ── Sidebar content (used by both desktop sidebar and mobile drawer) ──────
     const sidebarContent = (
-        <div className="h-full flex flex-col overflow-hidden">
+        <div className="h-full min-h-0 flex flex-col overflow-hidden">
             {/* Templates section — collapsible */}
             <div className="border-b border-gray-200 flex-shrink-0">
                 <button
@@ -263,7 +263,7 @@ export default function AIChatFullscreen({ conversationId, forceNew }: Props) {
 
     // ── Render ────────────────────────────────────────────────────────────────
     return (
-        <div className="flex flex-1 min-h-0 overflow-hidden bg-white">
+        <div className="flex flex-1 min-h-0 min-w-0 overflow-hidden bg-white">
             {/* ── Desktop sidebar ── */}
             <aside
                 className="hidden md:flex h-full min-h-0 flex-shrink-0 w-64 border-r border-gray-200 bg-gray-50/80 flex-col overflow-hidden"

@@ -1311,7 +1311,7 @@ export default function AIChatCore({
     }, [config, activeProviderId, activeModelId]);
 
     return (
-        <div className="flex flex-col h-full">
+        <div className="flex min-h-0 flex-col h-full">
             {showMemory && <MemoryPanel onClose={() => setShowMemory(false)} />}
 
             {/* Message list — no absolute positioning so wheel events are received natively */}
