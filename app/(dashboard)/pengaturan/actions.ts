@@ -2,7 +2,7 @@
 
 import { createServerClient } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
-import { DEFAULTS } from '@/lib/config/constants';
+import { DEFAULTS, VALIDATION } from '@/lib/config/constants';
 import { AppSettingsSchema, validateInput } from '@/lib/validation';
 import { getSession, getUserRole } from '@/lib/supabase/auth';
 
@@ -46,6 +46,24 @@ export interface AppSettings {
     chat_history_retention_days?: number;
 }
 
+// ─── Sanitasi nilai tersimpan ────────────────────────────────────
+// Form Pengaturan mengirim balik seluruh objek settings. Nilai lama yang
+// tidak lagi cocok dengan validator (enum berubah, warna tanpa '#', TTL
+// bukan angka, dsb.) tidak boleh menggagalkan simpan perubahan lain
+// seperti ganti mode hari. Nilai tidak dikenal diganti default di sini.
+
+function sanitizeEnum(value: string | undefined, allowed: readonly string[], fallback: string): string {
+    const normalized = value?.trim().toLowerCase();
+    return normalized && allowed.includes(normalized) ? normalized : fallback;
+}
+
+function sanitizeBooleanString(value: string | undefined, fallback: string): string {
+    const normalized = value?.trim().toLowerCase();
+    if (normalized === 'true' || normalized === '1') return 'true';
+    if (normalized === 'false' || normalized === '0') return 'false';
+    return fallback;
+}
+
 /**
  * Fetch app settings from app_settings table
  */
@@ -79,19 +97,39 @@ export async function fetchAppSettings(): Promise<AppSettings> {
         app_name: map.app_name || DEFAULTS.APP_NAME,
         logo_url: map.logo_url || null,
         favicon_url: map.favicon_url || null,
-        primary_color: map.primary_color || DEFAULTS.PRIMARY_COLOR,
-        report_period_mode: map.report_period_mode || DEFAULTS.REPORT_PERIOD_MODE,
-        closing_hour: map.closing_hour || DEFAULTS.CLOSING_HOUR,
-        occupancy_target_pct: map.occupancy_target_pct || DEFAULTS.OCCUPANCY_TARGET_PCT,
+        primary_color: VALIDATION.HEX_COLOR_REGEX.test(map.primary_color || '')
+            ? map.primary_color
+            : DEFAULTS.PRIMARY_COLOR,
+        report_period_mode: sanitizeEnum(
+            map.report_period_mode,
+            ['calendar_day', 'hotel_day'],
+            DEFAULTS.REPORT_PERIOD_MODE,
+        ),
+        closing_hour: /^([0-9]|1[0-9]|2[0-3])$/.test(map.closing_hour || '')
+            ? map.closing_hour
+            : DEFAULTS.CLOSING_HOUR,
+        occupancy_target_pct: /^(100|[0-9]{1,2})$/.test(map.occupancy_target_pct || '')
+            ? map.occupancy_target_pct
+            : DEFAULTS.OCCUPANCY_TARGET_PCT,
         timezone: map.timezone || DEFAULTS.TIMEZONE,
-        sidebar_behavior: map.sidebar_behavior || DEFAULTS.SIDEBAR_BEHAVIOR,
-        compact_display: map.compact_display || String(DEFAULTS.COMPACT_DISPLAY),
-        ai_insight_enabled: map.ai_insight_enabled || 'false',
-        ai_insight_mode: map.ai_insight_mode || 'ai-with-fallback',
+        sidebar_behavior: sanitizeEnum(
+            map.sidebar_behavior,
+            ['default', 'collapsed', 'auto', 'collapse', 'hidden'],
+            DEFAULTS.SIDEBAR_BEHAVIOR,
+        ),
+        compact_display: sanitizeBooleanString(map.compact_display, String(DEFAULTS.COMPACT_DISPLAY)),
+        ai_insight_enabled: sanitizeBooleanString(map.ai_insight_enabled, 'false'),
+        ai_insight_mode: sanitizeEnum(
+            map.ai_insight_mode,
+            ['ai-only', 'fallback-only', 'ai-with-fallback'],
+            'ai-with-fallback',
+        ),
         ai_insight_provider: map.ai_insight_provider || '',
         ai_insight_model: map.ai_insight_model || '',
-        ai_insight_cache_ttl_minutes: map.ai_insight_cache_ttl_minutes || '30',
-        ai_insight_auto_refresh: map.ai_insight_auto_refresh || 'true',
+        ai_insight_cache_ttl_minutes: /^\d+$/.test(map.ai_insight_cache_ttl_minutes || '')
+            ? map.ai_insight_cache_ttl_minutes
+            : '30',
+        ai_insight_auto_refresh: sanitizeBooleanString(map.ai_insight_auto_refresh, 'true'),
     };
 }
 
@@ -143,6 +181,12 @@ export async function updateAppSettings(settings: unknown): Promise<{
         }
         if (validatedSettings.report_period_mode !== undefined) {
             entries.push({ key: 'report_period_mode', value: validatedSettings.report_period_mode });
+        }
+        if (validatedSettings.closing_hour !== undefined) {
+            entries.push({ key: 'closing_hour', value: validatedSettings.closing_hour });
+        }
+        if (validatedSettings.occupancy_target_pct !== undefined) {
+            entries.push({ key: 'occupancy_target_pct', value: validatedSettings.occupancy_target_pct });
         }
         if (validatedSettings.timezone !== undefined) {
             entries.push({ key: 'timezone', value: validatedSettings.timezone });
