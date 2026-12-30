@@ -7,7 +7,7 @@ emit_tail() {
   local code=$?
   if [ "$code" -ne 0 ]; then
     sleep 1
-    tail -n 50 "$RUNNER_TEMP/ci-rollback.log" | tail -c 3500 > "$RUNNER_TEMP/ci-tail.txt" || true
+    { grep -E "buttons|check_sync|FAILED|Error|error|agent|Post-browser|reachability|verified|Restored|migrations|fixture failed|Timeout|assert" "$RUNNER_TEMP/ci-rollback.log" | tail -n 40; echo ---TAIL---; tail -n 15 "$RUNNER_TEMP/ci-rollback.log"; } | tail -c 3500 > "$RUNNER_TEMP/ci-tail.txt" || true
     python3 - "$RUNNER_TEMP/ci-tail.txt" <<'PYEOF' || true
 import pathlib, sys
 t = pathlib.Path(sys.argv[1]).read_text(errors="replace")
