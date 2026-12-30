@@ -53,9 +53,20 @@ Script itu (lihat `ops/activate.sh` untuk detail persisnya):
    folder 700).
 4. Menambahkan `KR_DEPLOY_AGENT` + `KR_DEPLOY_TOKEN` (token acak 32 byte) ke
    `.env` dashboard, dengan backup `.env.bak-<waktu>`.
-5. Memasang systemd service `kr-release-agent` dan menjalankannya. Agent
-   hanya bind ke gateway bridge Docker dashboard (port 9173), **bukan** ke
-   internet; dashboard menjangkaunya lewat IP gateway network compose yang sama (diisi `KR_DEPLOY_AGENT` oleh script aktivasi; bukan `host.docker.internal`, yang di Linux menunjuk gateway bridge default).
+5. Memasang rule firewall sempit: hanya subnet network compose dashboard
+   yang boleh ke `gateway:9173` (chain `INPUT`, plus `DOCKER-USER` bila ada;
+   idempotent dan persisten lewat systemd `kr-release-agent-firewall`).
+   Firewall host seperti aaPanel memblokir trafik container → host secara
+   default, jadi tanpa rule ini dashboard timeout menghubungi agent walau
+   agent menjawab dari host. Port 9173 **tidak** dibuka ke internet.
+   Lalu memasang systemd service `kr-release-agent` dan menjalankannya.
+   Agent hanya bind ke gateway bridge Docker dashboard (port 9173),
+   **bukan** ke internet; dashboard menjangkaunya lewat IP gateway network
+   compose yang sama (diisi `KR_DEPLOY_AGENT` oleh script aktivasi; bukan
+   `host.docker.internal`, yang di Linux menunjuk gateway bridge default).
+   Agent sengaja tetap di host, bukan container di network compose: agent
+   butuh akses Docker host (setara root) dan tidak boleh ikut terganti saat
+   update dirinya sendiri.
 6. Me-recreate container dashboard + worker dari pasangan image baru
    (Postgres tidak disentuh), lalu memverifikasi `/login` dan health worker.
 
@@ -64,7 +75,14 @@ Verifikasi manual setelahnya:
 ```bash
 systemctl status kr-release-agent
 docker ps --format '{{.Names}} {{.Status}}'   # kr-dashboard harus (healthy)
+iptables -L INPUT -n --line-numbers | grep 9173   # rule subnet compose -> gateway:9173
+docker exec kr-dashboard printenv KR_DEPLOY_AGENT  # http://<gateway>:9173
 ```
+
+Bila panel Versi & Deployment bilang status rilis gagal dimuat/timeout
+padahal agent aktif, hampir pasti rule firewall di atas hilang (mis.
+firewall panel di-reset) — jalankan ulang script aktivasi; token dan versi
+sebelumnya dipertahankan.
 
 Lalu buka Pengaturan → Versi & Deployment: commit terpasang harus sama
 dengan `git rev-parse HEAD` di checkout, status rilis *Siap*.

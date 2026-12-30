@@ -107,6 +107,40 @@ it('activate.sh points the dashboard at the compose gateway, not host.docker.int
     expect(script).toContain('process.env.KR_DEPLOY_AGENT');
 });
 
+it('activate.sh opens only the compose subnet to the agent port, persistently', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const script = await readFile('ops/activate.sh', 'utf8');
+    // Subnet dideteksi dari network compose dashboard, bukan ditebak.
+    expect(script).toContain('docker network inspect "$NETWORK"');
+    expect(script).toContain('.IPAM.Config');
+    // Rule sempit: sumber subnet compose, tujuan gateway/32 port 9173.
+    expect(script).toContain('-s "$SUBNET" -d "$GATEWAY/32" -p tcp --dport 9173');
+    expect(script).toContain('add_rule INPUT');
+    expect(script).toContain('add_rule DOCKER-USER');
+    // Idempotent: cek -C sebelum insert -I.
+    const checkAt = script.indexOf('iptables -C "$chain"');
+    const insertAt = script.indexOf('iptables -I "$chain"');
+    expect(checkAt).toBeGreaterThan(-1);
+    expect(insertAt).toBeGreaterThan(checkAt);
+    // Tidak pernah membuka port agent ke semua sumber.
+    expect(script).not.toContain('-s 0.0.0.0');
+    // Persisten lintas reboot lewat unit systemd oneshot.
+    expect(script).toContain('kr-release-agent-firewall.service');
+    expect(script).toContain('ExecStart=/bin/bash $RELEASE_DIR/firewall.sh $SUBNET $GATEWAY');
+});
+
+it('activate.sh failure guidance does not expand container env on the host', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const script = await readFile('ops/activate.sh', 'utf8');
+    // $KR_DEPLOY_AGENT hanya ada di dalam container; mengekspansinya di
+    // shell host di bawah set -u meledak dan menutupi kegagalan utama.
+    expect(script).not.toContain('wget -qO- $KR_DEPLOY_AGENT');
+    expect(script).toContain('docker exec kr-dashboard printenv KR_DEPLOY_AGENT');
+    // Verifikasi dari dalam container tetap ada dan menggagalkan aktivasi.
+    expect(script).toContain('Dashboard bisa menjangkau agent (terverifikasi dari dalam container)');
+    expect(script).toContain('iptables -L INPUT -n --line-numbers | grep 9173');
+});
+
 it('names the cause when the agent refuses the connection', async () => {
     vi.mocked(isSuperAdmin).mockResolvedValue(true);
     vi.stubEnv('KR_DEPLOY_AGENT', 'http://172.19.0.1:9173');
