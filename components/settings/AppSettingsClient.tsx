@@ -1,9 +1,10 @@
 'use client';
 
 import { useState, useRef } from 'react';
-import { Save, Upload, X, Loader2, Check, AlertCircle } from 'lucide-react';
+import { Save, Upload, X, Loader2 } from 'lucide-react';
 import { updateAppSettings, type AppSettings } from '@/app/(dashboard)/pengaturan/actions';
 import { useAppSettings } from '@/lib/contexts/AppSettingsContext';
+import { useToast, queueToastAfterReload } from '@/components/shared/toast';
 
 interface Props {
     initialSettings: AppSettings;
@@ -15,7 +16,7 @@ export default function AppSettingsClient({ initialSettings, mode }: Props) {
     const [saving, setSaving] = useState(false);
     const [uploadingLogo, setUploadingLogo] = useState(false);
     const [uploadingFavicon, setUploadingFavicon] = useState(false);
-    const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+    const toast = useToast();
 
     const logoInputRef = useRef<HTMLInputElement>(null);
     const faviconInputRef = useRef<HTMLInputElement>(null);
@@ -25,17 +26,16 @@ export default function AppSettingsClient({ initialSettings, mode }: Props) {
         if (!file) return;
 
         if (!file.type.startsWith('image/')) {
-            setMessage({ type: 'error', text: 'File harus berupa gambar' });
+            toast.error('File harus berupa gambar');
             return;
         }
 
         if (file.size > 5 * 1024 * 1024) {
-            setMessage({ type: 'error', text: 'Ukuran file maksimal 5MB' });
+            toast.error('Ukuran file maksimal 5MB');
             return;
         }
 
         setUploadingLogo(true);
-        setMessage(null);
 
         try {
             const formData = new FormData();
@@ -54,9 +54,9 @@ export default function AppSettingsClient({ initialSettings, mode }: Props) {
 
             const data = await response.json();
             setSettings(prev => ({ ...prev, logo_url: data.url }));
-            setMessage({ type: 'success', text: 'Logo berhasil diupload' });
+            toast.success('Logo berhasil diupload');
         } catch (error: any) {
-            setMessage({ type: 'error', text: error.message || 'Gagal upload logo' });
+            toast.error(error.message || 'Gagal upload logo');
         } finally {
             setUploadingLogo(false);
         }
@@ -67,17 +67,16 @@ export default function AppSettingsClient({ initialSettings, mode }: Props) {
         if (!file) return;
 
         if (!file.type.startsWith('image/')) {
-            setMessage({ type: 'error', text: 'File harus berupa gambar' });
+            toast.error('File harus berupa gambar');
             return;
         }
 
         if (file.size > 2 * 1024 * 1024) {
-            setMessage({ type: 'error', text: 'Ukuran file maksimal 2MB' });
+            toast.error('Ukuran file maksimal 2MB');
             return;
         }
 
         setUploadingFavicon(true);
-        setMessage(null);
 
         try {
             const formData = new FormData();
@@ -95,9 +94,9 @@ export default function AppSettingsClient({ initialSettings, mode }: Props) {
 
             const data = await response.json();
             setSettings(prev => ({ ...prev, favicon_url: data.url }));
-            setMessage({ type: 'success', text: 'Favicon berhasil diupload' });
+            toast.success('Favicon berhasil diupload');
         } catch (error: any) {
-            setMessage({ type: 'error', text: error.message || 'Gagal upload favicon' });
+            toast.error(error.message || 'Gagal upload favicon');
         } finally {
             setUploadingFavicon(false);
         }
@@ -107,14 +106,14 @@ export default function AppSettingsClient({ initialSettings, mode }: Props) {
 
     const handleSave = async () => {
         setSaving(true);
-        setMessage(null);
 
         try {
             const result = await updateAppSettings(settings);
 
             if (result.success) {
                 refreshAppSettings();
-                setMessage({ type: 'success', text: 'Pengaturan berhasil disimpan' });
+                toast.success('Pengaturan berhasil disimpan');
+                queueToastAfterReload('success', 'Pengaturan berhasil disimpan');
                 setTimeout(() => {
                     window.location.reload();
                 }, 1500);
@@ -122,7 +121,7 @@ export default function AppSettingsClient({ initialSettings, mode }: Props) {
                 throw new Error(result.error || 'Gagal menyimpan');
             }
         } catch (error: any) {
-            setMessage({ type: 'error', text: error.message || 'Gagal menyimpan pengaturan' });
+            toast.error(error.message || 'Gagal menyimpan pengaturan');
         } finally {
             setSaving(false);
         }
@@ -130,23 +129,6 @@ export default function AppSettingsClient({ initialSettings, mode }: Props) {
 
     return (
         <div className="space-y-6">
-            {/* Message */}
-            {message && (
-                <div
-                    className={`flex items-start gap-2 p-3 rounded-lg border ${message.type === 'success'
-                        ? 'bg-green-50 border-green-200 text-green-800'
-                        : 'bg-red-50 border-red-200 text-red-800'
-                        }`}
-                >
-                    {message.type === 'success' ? (
-                        <Check className="w-4 h-4 flex-shrink-0 mt-0.5" />
-                    ) : (
-                        <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
-                    )}
-                    <p className="text-sm">{message.text}</p>
-                </div>
-            )}
-
             {/* ── Mode: Umum ── */}
             {mode === 'umum' && (
                 <>
