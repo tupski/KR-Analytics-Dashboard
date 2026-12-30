@@ -37,13 +37,34 @@ try {
     // Bounded by wall clock, not attempt count: isEnabled() on a missing
     // button otherwise waits out Playwright's 30s default per attempt,
     // turning one stuck panel into a ~30 minute silent CI failure.
+    //
+    // Once the expected revision is serving the page, wait on that same
+    // page for the button to become enabled instead of reloading: the
+    // panel needs hydration plus a server action, which can take longer
+    // than a short isEnabled() window on a loaded CI runner, and every
+    // reload restarts that work (plus sidebar RSC prefetches and the
+    // offline GitHub indicator check), so reloading starves the panel
+    // and the button never becomes enabled. Reload only when the wrong
+    // revision is serving, navigation is interrupted by a dashboard
+    // replacement, or a generous slice expires without enabling.
     const deadline = Date.now() + 150_000;
     let lastState = '';
     while (Date.now() < deadline) {
       try {
         await page.goto(path, {timeout: 8000, waitUntil: 'domcontentloaded'});
         await page.getByText(revision, {exact:true}).waitFor({timeout: 2500});
-        if (await button(action).isEnabled({timeout: 1000})) return;
+        const slice = Math.min(Date.now() + 30_000, deadline);
+        while (Date.now() < slice) {
+          if (await button(action).count() &&
+              await button(action).isEnabled({timeout: 1000}).catch(() => false)) return;
+          const state = (await page.locator('body').innerText().catch(() => '')).slice(-200);
+          if (state !== lastState) {
+            lastState = state;
+            console.log('[buttons] waiting for', action, 'on', revision.slice(0, 12),
+              ':', state.replace(/\n+/g, ' | '));
+          }
+          await delay(500);
+        }
       } catch { /* Dashboard replacement interrupts navigation. */ }
       const state = (await page.locator('body').innerText().catch(() => '')).slice(-200);
       if (state !== lastState) {
