@@ -116,6 +116,11 @@ export async function syncFromRemote(): Promise<void> {
 
         remote.forEach(r => {
             const local = localMap.get(r.id);
+            if (!local && r.title === 'Percakapan baru') {
+                // Percakapan kosong lama di remote: jangan tampilkan di riwayat.
+                // Datanya tidak dihapus, hanya tidak dibuatkan stub lokal.
+                return;
+            }
             if (!local) {
                 // Remote has it but local doesn't — add stub (messages loaded on demand)
                 store.conversations.push({
@@ -137,8 +142,16 @@ export async function syncFromRemote(): Promise<void> {
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
+/** Percakapan tanpa pesan sama sekali (judul masih bawaan). */
+export function isEmptyConversation(conv: Pick<Conversation, 'title' | 'messages'>): boolean {
+    return conv.messages.length === 0 && conv.title === 'Percakapan baru';
+}
+
 export function listConversations(): Conversation[] {
-    return loadHistory().conversations.sort((a, b) => b.updatedAt - a.updatedAt);
+    // Percakapan kosong lama disembunyikan dari riwayat (tidak dihapus).
+    return loadHistory().conversations
+        .filter(c => !isEmptyConversation(c))
+        .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 export function getActiveId(): string | null {
@@ -162,6 +175,11 @@ export async function getConversationWithMessages(id: string): Promise<Conversat
         if (!res.ok) return local || null;
         const { conversation } = await res.json();
         if (!conversation) return local || null;
+        // Jangan cache percakapan kosong: membuka halaman tidak boleh
+        // membuat baris percakapan baru di riwayat.
+        if (!Array.isArray(conversation.messages) || conversation.messages.length === 0) {
+            return local && local.messages.length > 0 ? local : null;
+        }
 
         // Cache in localStorage
         const store = loadHistory();
@@ -203,6 +221,7 @@ export function createConversation(customId?: string, initialTitle?: string): Co
 }
 
 export function updateConversationMessages(id: string, messages: ChatMessage[]): Conversation | null {
+    if (!messages || messages.length === 0) return null;
     const store = loadHistory();
     const idx = store.conversations.findIndex(c => c.id === id);
     if (idx === -1) return null;
@@ -254,4 +273,18 @@ export function clearAllHistory(): void {
     const store = loadHistory();
     store.conversations.forEach(c => syncDelete(c.id));
     saveStore(EMPTY);
+}
+
+/**
+ * Buat percakapan hanya saat pesan pertama benar-benar ada.
+ * Membuka halaman / klik "chat baru" tidak memanggil ini, jadi tidak ada
+ * baris "Percakapan baru" kosong yang menumpuk di riwayat.
+ */
+export function ensureConversationWithMessages(
+    id: string,
+    messages: ChatMessage[],
+): Conversation | null {
+    if (!messages || messages.length === 0) return null;
+    if (!getConversation(id)) createConversation(id);
+    return updateConversationMessages(id, messages);
 }

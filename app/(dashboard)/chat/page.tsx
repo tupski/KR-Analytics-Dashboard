@@ -1,13 +1,12 @@
-import { redirect } from 'next/navigation';
+import AIChatFullscreen from '@/components/ai/AIChatFullscreen';
 
 /**
- * /chat — redirects to a brand new conversation.
- * The actual chat page lives at /chat/[id].
- * We generate the ID server-side so the URL is stable from first load.
+ * /chat — halaman KR·AI dalam keadaan draft.
+ * Membuka halaman ini TIDAK membuat percakapan baru; baris percakapan
+ * hanya dibuat saat pesan pertama dikirim, lalu URL berpindah ke
+ * /chat/[id]. Sebelumnya halaman ini redirect ke id acak ?new=1 setiap
+ * dibuka sehingga "Percakapan baru" kosong menumpuk di riwayat.
  */
 export default function ChatIndexPage() {
-    // Generate a random conversation ID and redirect.
-    // crypto.randomUUID() is available in Node 19+ and Edge runtime.
-    const newId = crypto.randomUUID().replace(/-/g, '').slice(0, 16);
-    redirect(`/chat/${newId}?new=1`);
+    return <AIChatFullscreen />;
 }

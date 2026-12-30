@@ -99,13 +99,23 @@ export default function AIChatFloat() {
             }
         } catch { /* noop */ }
 
+        setIsOpen(false);
+        if (messages.length === 0) {
+            // Belum ada pesan: buka draft /chat saja, jangan buat percakapan.
+            try {
+                localStorage.removeItem('krai:openConversationId');
+                localStorage.setItem('krai:openConversationDraft', inputDraft);
+            } catch { /* noop */ }
+            router.push('/chat');
+            return;
+        }
+
         // Store current conversation id + draft so AIChatFullscreen picks it up
         try {
             localStorage.setItem('krai:openConversationId', id);
             localStorage.setItem('krai:openConversationDraft', inputDraft);
         } catch { /* noop */ }
 
-        setIsOpen(false);
         router.push(`/chat/${id}`);
     }, [convId, messages, inputDraft, router]);
 
