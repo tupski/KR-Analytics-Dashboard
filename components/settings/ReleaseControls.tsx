@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { checkLatestRelease, deployment, type LatestRelease } from '@/app/(dashboard)/pengaturan/deployment';
 
-type Release = Awaited<ReturnType<typeof deployment>>;
+type DeploymentResult = Awaited<ReturnType<typeof deployment>>;
+type Release = Exclude<DeploymentResult, { error: string } | null>;
 
 // If the server action request itself never settles (network stall, dashboard
 // restarting mid-request), fall into the retryable error state instead of
@@ -24,14 +25,21 @@ export default function ReleaseControls({ revision }: { revision?: string | null
     const [data, setData] = useState<Release>();
     const [latest, setLatest] = useState<LatestRelease | undefined>(undefined);
     const [busy, setBusy] = useState(false);
-    const [error, setError] = useState(false);
+    const [error, setError] = useState<string | false>(false);
     const [ackSchema, setAckSchema] = useState(false);
     const refresh = useCallback(async () => {
         try {
-            setData(await withTimeout(deployment()));
-            setError(false);
-        } catch {
-            setError(true);
+            const result = await withTimeout(deployment());
+            if (result && 'error' in result) {
+                setError(result.error);
+            } else {
+                setData(result);
+                setError(false);
+            }
+        } catch (cause) {
+            setError(cause instanceof Error && cause.message !== 'timeout'
+                ? cause.message
+                : 'Status rilis tidak selesai dimuat (timeout).');
         }
     }, []);
     const refreshLatest = useCallback(async () => {
@@ -57,14 +65,14 @@ export default function ReleaseControls({ revision }: { revision?: string | null
     }, [data?.status, error, refresh]);
 
     if (!data) return <p role="status" className="pt-4 text-sm text-gray-600">
-        {error ? 'Status rilis gagal dimuat. Mencoba lagi…' : data === null
+        {error ? 'Status rilis gagal dimuat: ' + error + ' Mencoba lagi tiap 5 detik…' : data === null
             ? 'Layanan deployment belum aktif di server ini. Versi terpasang di atas tetap berlaku; '
                 + 'untuk mengaktifkan tombol Update/Rollback, jalankan aktivasi sekali jalan di ops/README.md.'
             : 'Memuat versi…'}
     </p>;
 
     const working = data.status === 'running' || data.status === 'preparing';
-    const locked = busy || error || working || data.status === 'blocked'
+    const locked = busy || Boolean(error) || working || data.status === 'blocked'
         || revision !== data.current;
     const updateAvailable = latest !== undefined && latest !== null && latest.revision !== data.current;
     const candidateReady = Boolean(data.candidate);
@@ -80,13 +88,20 @@ export default function ReleaseControls({ revision }: { revision?: string | null
         if (!window.confirm(confirmText)) return;
         setBusy(true);
         try {
-            setData(await withTimeout(deployment(
+            const result = await withTimeout(deployment(
                 action, data.current, target,
                 action === 'update' && Boolean(data.candidateSchemaMismatch) && ackSchema,
-            )));
-            setError(false);
-        } catch {
-            setError(true);
+            ));
+            if (result && 'error' in result) {
+                setError(result.error);
+            } else if (result) {
+                setData(result);
+                setError(false);
+            }
+        } catch (cause) {
+            setError(cause instanceof Error && cause.message !== 'timeout'
+                ? cause.message
+                : 'Permintaan ke release agent timeout.');
         } finally {
             setBusy(false);
         }
@@ -94,7 +109,7 @@ export default function ReleaseControls({ revision }: { revision?: string | null
 
     return (
         <div className="space-y-3 border-t pt-4 text-sm">
-            <p role="status">{error ? 'Memeriksa ulang status rilis…' : ({
+            <p role="status">{error ? 'Status rilis bermasalah: ' + error + ' Memeriksa ulang…' : ({
                 idle: 'Siap', running: 'Pergantian versi berlangsung…',
                 preparing: data.phase || 'Menyiapkan update…',
                 restored: 'Pergantian gagal. Versi awal berhasil dipulihkan.',

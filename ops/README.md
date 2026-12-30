@@ -55,7 +55,7 @@ Script itu (lihat `ops/activate.sh` untuk detail persisnya):
    `.env` dashboard, dengan backup `.env.bak-<waktu>`.
 5. Memasang systemd service `kr-release-agent` dan menjalankannya. Agent
    hanya bind ke gateway bridge Docker dashboard (port 9173), **bukan** ke
-   internet; dashboard menjangkaunya lewat `host.docker.internal`.
+   internet; dashboard menjangkaunya lewat IP gateway network compose yang sama (diisi `KR_DEPLOY_AGENT` oleh script aktivasi; bukan `host.docker.internal`, yang di Linux menunjuk gateway bridge default).
 6. Me-recreate container dashboard + worker dari pasangan image baru
    (Postgres tidak disentuh), lalu memverifikasi `/login` dan health worker.
 
