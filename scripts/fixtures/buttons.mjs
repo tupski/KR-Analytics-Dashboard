@@ -79,18 +79,19 @@ try {
   }
   async function click(name, revision) {
     const dialog = page.waitForEvent('dialog', {timeout: 10000});
+    // The switch POST is a server action queued behind the GitHub
+    // indicator check; navigating before its response aborts it before
+    // dispatch and the agent never receives the request.
+    const posted = page.waitForResponse(
+      res => res.request().method() === 'POST' && res.url().includes('/pengaturan'),
+      {timeout: 30000});
     const clicked = button(name).click({timeout: 15000});
     const confirm = await dialog;
     assert.equal(confirm.type(), 'confirm');
     assert.ok(confirm.message().includes(revision));
     await confirm.accept();
     await clicked;
-    // Wait until the panel reports the switch is running before navigating:
-    // the update POST is a server action queued behind the GitHub
-    // indicator check, and reloading immediately aborts it before it is
-    // dispatched, so the agent never receives the switch request.
-    await page.getByText(/Pergantian versi berlangsung|Pergantian berhasil/)
-      .waitFor({timeout: 30000});
+    await posted;
     console.log('Chromium confirmed', name, revision);
   }
   await open(initial, 'Update');
