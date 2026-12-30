@@ -60,15 +60,32 @@ else
 fi
 
 # Tag image yang sedang jalan sebagai jalan pulang aktivasi.
+# Pasangan container -> nama tag eksplisit agar tidak tertukar:
+#   kr-dashboard   -> kr-dashboard:pre-activation-<stamp>
+#   kr-sync-worker -> kr-worker:pre-activation-<stamp>
+# Image container yang masih jalan bisa saja sudah ter-prune (dangling)
+# dari disk; itu bukan alasan menggagalkan aktivasi karena pasangan image
+# baru tetap dibangun dari commit saat ini di langkah berikutnya.
 STAMP=$(date +%Y%m%d%H%M%S)
-for pair in "kr-dashboard dashboard" "kr-sync-worker worker"; do
-  set -- $pair
-  current_image=$(docker inspect "$1" --format '{{.Image}}' 2>/dev/null || true)
-  if [[ -n "$current_image" ]]; then
-    docker tag "$current_image" "kr-$2:pre-activation-$STAMP"
-    echo "== Image lama $1 ditag kr-$2:pre-activation-$STAMP"
+tag_image_lama() {
+  local container="$1" tag="$2" current_image
+  current_image=$(docker inspect "$container" --format '{{.Image}}' 2>/dev/null || true)
+  if [[ -z "$current_image" ]]; then
+    echo "PERINGATAN: container $container tidak ditemukan, penandaan image lama dilewati."
+    return 0
   fi
-done
+  if ! docker image inspect "$current_image" >/dev/null 2>&1; then
+    echo "PERINGATAN: image lama $container ($current_image) sudah tidak ada di disk (mungkin ter-prune), penandaan dilewati. Aktivasi lanjut; pasangan image baru dibangun dari commit saat ini."
+    return 0
+  fi
+  if docker tag "$current_image" "$tag"; then
+    echo "== Image lama $container ditag $tag"
+  else
+    echo "PERINGATAN: gagal menandai image lama $container sebagai $tag, aktivasi tetap lanjut."
+  fi
+}
+tag_image_lama kr-dashboard "kr-dashboard:pre-activation-$STAMP"
+tag_image_lama kr-sync-worker "kr-worker:pre-activation-$STAMP"
 
 echo "== Build pasangan image $SHA (dashboard lalu worker)…"
 BUILD_TIME=$(date -u +%FT%TZ)
@@ -177,7 +194,7 @@ for _ in $(seq 1 30); do
   sleep 2
 done
 if [[ -z "$ok" ]]; then
-  echo "Verifikasi gagal. Container lama bisa dipulihkan dengan:"
+  echo "Verifikasi gagal. Bila tag pre-activation tadi berhasil dibuat, container lama bisa dipulihkan dengan:"
   echo "  KR_WEB_IMAGE=kr-dashboard:pre-activation-$STAMP KR_WORKER_IMAGE=kr-worker:pre-activation-$STAMP docker compose up -d --no-deps dashboard sync-worker"
   echo "Log: docker compose logs --tail 50 dashboard sync-worker"
   exit 1
