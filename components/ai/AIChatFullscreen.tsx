@@ -12,8 +12,7 @@ import KraiLogo from '@/components/shared/KraiLogo';
 import {
     getConversation,
     getConversationWithMessages,
-    createConversation,
-    updateConversationMessages,
+    ensureConversationWithMessages,
     setActiveConversation,
     syncFromRemote,
     type Conversation,
@@ -34,6 +33,9 @@ const WELCOME_CHIP_CATEGORIES = TEMPLATE_GROUPS.slice(2);
 export default function AIChatFullscreen({ conversationId, forceNew }: Props) {
     const router = useRouter();
     const [activeConv, setActiveConv] = useState<Conversation | null>(null);
+    // Id draft di memori saja. Baris percakapan baru dibuat di riwayat
+    // saat pesan pertama dikirim (ensureConversationWithMessages).
+    const [draftId, setDraftId] = useState<string | null>(null);
     const [messages, setMessages] = useState<ChatMessage[]>([]);
     const [inputDraft, setInputDraft] = useState('');
     const [memoryCount, setMemoryCount] = useState(0);
@@ -65,66 +67,58 @@ export default function AIChatFullscreen({ conversationId, forceNew }: Props) {
             }
         } catch { /* noop */ }
 
-        // Determine which conversation id to use: URL param, float storage, or new
+        // Determine which conversation id to use: URL param or float storage.
+        // Tanpa id (membuka /chat) = draft kosong, TIDAK membuat percakapan.
         const targetId = conversationId || floatConvId;
         if (!targetId) {
+            setActiveConv(null);
+            setDraftId(crypto.randomUUID().replace(/-/g, '').slice(0, 16));
+            setMessages([]);
+            if (floatDraft) setInputDraft(floatDraft);
             setHistoryLoaded(true);
             return;
         }
 
         try {
-            if (forceNew) {
-                const existing = getConversation(targetId);
-                if (existing) {
-                    setActiveConv(existing);
-                    setMessages(existing.messages || []);
-                    // If conversation already has messages, remove ?new=1
-                    if (existing.messages && existing.messages.length > 0) {
-                        router.replace(`/chat/${targetId}`, { scroll: false });
-                    }
-                } else {
-                    const newConv = createConversation(targetId);
-                    setActiveConv(newConv);
-                    setMessages([]);
-                }
+            const local = getConversation(targetId);
+            if (local && local.messages && local.messages.length > 0) {
+                setActiveConv(local);
+                setDraftId(null);
+                setMessages(local.messages);
                 setActiveConversation(targetId);
                 setHistoryLoaded(true);
+                if (forceNew) router.replace(`/chat/${targetId}`, { scroll: false });
+            } else if (forceNew) {
+                // ?new=1 hanya menandai draft; percakapan dibuat saat
+                // pesan pertama dikirim, bukan saat halaman dibuka.
+                setActiveConv(null);
+                setDraftId(targetId);
+                setMessages([]);
+                setHistoryLoaded(true);
             } else {
-                // Try local first, then fetch from Supabase if needed
-                const local = getConversation(targetId);
-                if (local && local.messages && local.messages.length > 0) {
-                    setActiveConv(local);
-                    setMessages(local.messages);
-                    setActiveConversation(targetId);
-                    setHistoryLoaded(true);
-                } else {
-                    // May need to load messages from Supabase
-                    const newConv = local || createConversation(targetId);
-                    setActiveConv(newConv);
-                    setMessages([]);
-                    setActiveConversation(targetId);
-                    // Defer historyLoaded until async fetch completes
-                    // — prevents welcome screen flash before messages arrive
-                    getConversationWithMessages(targetId)
-                        .then(full => {
-                            if (full && full.messages && full.messages.length > 0) {
-                                setActiveConv(full);
-                                setMessages(full.messages);
-                            }
-                            setHistoryLoaded(true);
-                            console.debug('[KRAI Chat History Load]', {
-                                routeConversationId: conversationId,
-                                selectedConversationId: full?.id ?? targetId,
-                                messageCount: full?.messages?.length ?? 0,
-                                isNew: false,
-                                apiStatus: 'loaded',
-                            });
-                        })
-                        .catch(err => {
-                            console.error('[AIChatFullscreen] Failed to load conversation:', err);
-                            setHistoryLoaded(true);
-                        });
-                }
+                // Mungkin pesan tersimpan di Supabase (stub lokal / perangkat lain).
+                // Bila ternyata kosong/tidak ada, tetap draft — jangan buat baris.
+                getConversationWithMessages(targetId)
+                    .then(full => {
+                        if (full && full.messages && full.messages.length > 0) {
+                            setActiveConv(full);
+                            setDraftId(null);
+                            setMessages(full.messages);
+                            setActiveConversation(targetId);
+                        } else {
+                            setActiveConv(null);
+                            setDraftId(targetId);
+                            setMessages([]);
+                        }
+                        setHistoryLoaded(true);
+                    })
+                    .catch(err => {
+                        console.error('[AIChatFullscreen] Failed to load conversation:', err);
+                        setActiveConv(null);
+                        setDraftId(targetId);
+                        setMessages([]);
+                        setHistoryLoaded(true);
+                    });
             }
 
             // Restore draft from float mode
@@ -142,18 +136,22 @@ export default function AIChatFullscreen({ conversationId, forceNew }: Props) {
     const handleMessagesChange = useCallback((msgs: ChatMessage[]) => {
         setMessages(msgs);
         if (!msgs || msgs.length === 0) return;
-        const convId = activeConv?.id;
+        const convId = activeConv?.id ?? draftId;
         if (!convId) return;
         try {
-            updateConversationMessages(convId, msgs);
+            // Di sinilah percakapan pertama kali dibuat: saat pesan
+            // pertama benar-benar dikirim, bukan saat halaman dibuka.
+            const conv = ensureConversationWithMessages(convId, msgs);
+            if (conv && !activeConv) {
+                setActiveConv(conv);
+                setDraftId(null);
+                setActiveConversation(convId);
+                router.replace(`/chat/${convId}`, { scroll: false });
+            }
         } catch (err) {
             console.error('[AIChatFullscreen] Failed to update messages:', err);
         }
-        // Clean ?new=1 after first real message is sent
-        if (msgs.length > 0) {
-            router.replace(`/chat/${convId}`, { scroll: false });
-        }
-    }, [activeConv, router]);
+    }, [activeConv, draftId, router]);
 
     const handleInputChange = useCallback((val: string) => {
         setInputDraft(val);
@@ -166,9 +164,14 @@ export default function AIChatFullscreen({ conversationId, forceNew }: Props) {
     };
 
     const handleNewConversation = () => {
-        const newId = crypto.randomUUID().replace(/-/g, '').slice(0, 16);
-        router.push(`/chat/${newId}?new=1`);
+        // Reset ke draft kosong saja; percakapan dibuat saat pesan
+        // pertama dikirim, jadi klik berulang tidak menumpuk riwayat.
+        setActiveConv(null);
+        setDraftId(crypto.randomUUID().replace(/-/g, '').slice(0, 16));
+        setMessages([]);
+        setInputDraft('');
         setSidebarOpen(false);
+        if (conversationId) router.push('/chat');
     };
 
     // ── Templates ─────────────────────────────────────────────────────────────
@@ -422,7 +425,7 @@ export default function AIChatFullscreen({ conversationId, forceNew }: Props) {
                 <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                     {historyLoaded && (
                         <AIChatCoreWithDispatch
-                            key={activeConv?.id ?? 'new'}
+                            key={activeConv?.id ?? draftId ?? 'new'}
                             messages={messages}
                             initialInput={inputDraft}
                             onMessagesChange={handleMessagesChange}
