@@ -14,6 +14,7 @@ import { fetchProviderModels } from '@/lib/ai/modelFetcher';
 import { normalizeModels } from '@/lib/ai/modelNormalizer';
 import { normalizeOpenAICompatibleBaseUrl } from '@/lib/ai/providerAdapter';
 import { decryptApiKey } from '@/lib/ai/configServer';
+import { storeFetchedModels, cleanupStaleModels, type ModelStorageClient } from '@/lib/ai/modelStorage';
 import type { FetchModelsResponse } from '@/types/ai-models';
 import { requireAdmin, isGuardError } from '@/lib/security/guard';
 
@@ -164,52 +165,33 @@ export async function POST(request: NextRequest) {
         // then clean up stale non-custom models that are no longer in the
         // new fetched set. This preserves custom models (is_custom = true).
         // Cleanup is non-blocking — failure logs a warning, not an error.
+        // Dedupe/chunk/quoting/pesan error ditangani lib/ai/modelStorage:
+        // satu model_id duplikat atau ber-slash tidak boleh menggagalkan
+        // ratusan model lain (kasus OpenAI Compatible, 311 model).
         const now = new Date().toISOString();
 
-        // 1. Upsert fetched models (insert or update on model_id conflict)
-        const dbRecords = normalizedModels.map((model) => ({
-            provider_slug: model.providerSlug,
-            provider_name: model.providerName,
-            model_id: model.modelId,
-            display_name: model.displayName,
-            enabled: model.enabled,
-            capabilities: model.capabilities,
-            pricing: model.pricing,
-            raw: model.raw,
-            last_fetched_at: now,
-            is_custom: false,
-        }));
-
-        const { error: insertError } = await supabase
-            .from('ai_provider_models')
-            .upsert(dbRecords, { onConflict: 'provider_slug,model_id' });
-
-        if (insertError) {
-            console.error('[POST /api/ai/fetch-models] Upsert error:', insertError);
+        let stored;
+        try {
+            stored = await storeFetchedModels(supabase as unknown as ModelStorageClient, normalizedModels, now);
+        } catch (err) {
+            console.error('[POST /api/ai/fetch-models] Upsert error:', err);
             return NextResponse.json({
                 success: false,
                 models: [],
                 fetchedAt: now,
-                error: 'Gagal menyimpan model ke database.',
+                error: err instanceof Error ? err.message : 'Gagal menyimpan model ke database.',
             } as FetchModelsResponse);
         }
 
         // 2. Clean up stale non-custom models (those no longer returned by provider).
         //    This is non-blocking: only models NOT in the newly fetched set are removed.
         let cleanupError: Error | null = null;
-        let cleanupSkipped = false;
         try {
-            const newModelIds = normalizedModels.map((m) => m.modelId);
-            const { error: deleteError } = await supabase
-                .from('ai_provider_models')
-                .delete()
-                .eq('provider_slug', providerId)
-                .eq('is_custom', false)
-                .not('model_id', 'in', `(${newModelIds.join(',')})`);
-
-            if (deleteError) {
-                cleanupError = new Error(deleteError.message);
-            }
+            await cleanupStaleModels(
+                supabase as unknown as ModelStorageClient,
+                providerId,
+                stored.models.map((m) => m.modelId),
+            );
         } catch (err) {
             cleanupError = err instanceof Error ? err : new Error(String(err));
         }
@@ -226,14 +208,16 @@ export async function POST(request: NextRequest) {
                 ? (() => { try { return normalizeOpenAICompatibleBaseUrl(configData.base_url); } catch { return configData.base_url; } })()
                 : undefined,
             fetchedCount: normalizedModels.length,
-            upsertedCount: normalizedModels.length,
-            cleanupSkipped,
+            upsertedCount: stored.upsertedCount,
+            duplicateCount: stored.duplicateCount,
+            skippedInvalidCount: stored.skippedInvalidCount,
+            chunkCount: stored.chunkCount,
             cleanupError: cleanupError?.message,
         });
 
         return NextResponse.json({
             success: true,
-            models: normalizedModels,
+            models: stored.models,
             fetchedAt: now,
         } as FetchModelsResponse);
 
