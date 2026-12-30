@@ -80,3 +80,17 @@ it('fails instead of hanging when the super-admin check never resolves', async (
         vi.useRealTimers();
     }
 });
+
+it('activate.sh tolerates a pruned old image instead of aborting activation', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const script = await readFile('ops/activate.sh', 'utf8');
+    // Pasangan container -> tag eksplisit, tidak tertukar.
+    expect(script).toContain('tag_image_lama kr-dashboard "kr-dashboard:pre-activation-$STAMP"');
+    expect(script).toContain('tag_image_lama kr-sync-worker "kr-worker:pre-activation-$STAMP"');
+    // Image dicek keberadaannya sebelum ditag; hilang = peringatan + lanjut.
+    const inspectAt = script.indexOf('docker image inspect "$current_image"');
+    const tagAt = script.indexOf('docker tag "$current_image" "$tag"');
+    expect(inspectAt).toBeGreaterThan(-1);
+    expect(tagAt).toBeGreaterThan(inspectAt);
+    expect(script).toContain('penandaan dilewati. Aktivasi lanjut');
+});
