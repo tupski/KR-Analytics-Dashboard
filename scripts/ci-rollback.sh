@@ -7,7 +7,7 @@ emit_tail() {
   local code=$?
   if [ "$code" -ne 0 ]; then
     sleep 1
-    { grep -E "^\[buttons\]|^check_sync|^Post-browser|reachability|^agent |agent assertions|switch|activation|blocked|restored|verified|Restored|migrations verified|fixture failed|Expected|Chromium|Browser update|TimeoutError|AssertionError|FAILED|state:" "$RUNNER_TEMP/ci-rollback.log" | tail -n 40; echo ---AGENT---; grep -A6 "release agent log" "$RUNNER_TEMP/ci-rollback.log" | head -8; echo ---DASH---; grep -E "dashboard-1" "$RUNNER_TEMP/ci-rollback.log" | grep -v fetchAppSettings | tail -n 10; } | tail -c 3500 > "$RUNNER_TEMP/ci-tail.txt" || true
+    { grep -E "^\[buttons\]|^\[browser\]|^check_sync|^Post-browser|reachability|^agent |agent assertions|switch|activation|blocked|restored|verified|Restored|migrations verified|fixture failed|Expected|Chromium|Browser update|TimeoutError|AssertionError|FAILED|state:" "$RUNNER_TEMP/ci-rollback.log" | tail -n 40; echo ---AGENT---; grep -A6 "release agent log" "$RUNNER_TEMP/ci-rollback.log" | head -8; echo ---DASH---; grep -E "dashboard-1" "$RUNNER_TEMP/ci-rollback.log" | grep -v fetchAppSettings | tail -n 10; } | tail -c 3500 > "$RUNNER_TEMP/ci-tail.txt" || true
     python3 - "$RUNNER_TEMP/ci-tail.txt" <<'PYEOF' || true
 import pathlib, sys
 t = pathlib.Path(sys.argv[1]).read_text(errors="replace")
