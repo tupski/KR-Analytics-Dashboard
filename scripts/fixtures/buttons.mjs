@@ -47,7 +47,7 @@ try {
     // and the button never becomes enabled. Reload only when the wrong
     // revision is serving, navigation is interrupted by a dashboard
     // replacement, or a generous slice expires without enabling.
-    const deadline = Date.now() + 150_000;
+    const deadline = Date.now() + 300_000;
     let lastState = '';
     while (Date.now() < deadline) {
       try {
