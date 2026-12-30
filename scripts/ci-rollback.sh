@@ -1,5 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Diagnosis: mirror output to a file; on failure emit the tail as a
+# workflow annotation so the failing stage is visible without log access.
+exec > >(tee "$RUNNER_TEMP/ci-rollback.log") 2>&1
+emit_tail() {
+  local code=$?
+  if [ "$code" -ne 0 ]; then
+    sleep 1
+    { grep -E "^\[buttons\]|^\[browser\]|^check_sync|^Post-browser|reachability|^agent |agent assertions|switch|activation|blocked|restored|verified|Restored|migrations verified|fixture failed|Expected|Chromium|Browser update|TimeoutError|AssertionError|FAILED|state:" "$RUNNER_TEMP/ci-rollback.log" | tail -n 40; echo ---AGENT---; grep -A6 "release agent log" "$RUNNER_TEMP/ci-rollback.log" | head -8; echo ---DASH---; grep -E "dashboard-1" "$RUNNER_TEMP/ci-rollback.log" | grep -v fetchAppSettings | tail -n 10; } | tail -c 3500 > "$RUNNER_TEMP/ci-tail.txt" || true
+    python3 - "$RUNNER_TEMP/ci-tail.txt" <<'PYEOF' || true
+import pathlib, sys
+t = pathlib.Path(sys.argv[1]).read_text(errors="replace")
+esc = t.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+print("::error title=ci-rollback tail::" + esc)
+PYEOF
+  fi
+}
+trap emit_tail EXIT
 : "${RUNNER_TEMP:?Run on a disposable CI runner}"
 archive="$RUNNER_TEMP/kr-previous.tar"
 for tree in baseline candidate; do

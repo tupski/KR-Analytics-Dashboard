@@ -5,6 +5,15 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        # Identitas versi yang tampil di Pengaturan > Versi & Deployment.
+        # Release agent / ops/activate.sh mengisi keduanya; build manual:
+        # KR_BUILD_SHA=$(git rev-parse HEAD) KR_BUILD_TIME=$(date -u +%FT%TZ) docker compose build
+        GIT_SHA: ${KR_BUILD_SHA:-unknown}
+        BUILD_TIME: ${KR_BUILD_TIME:-unknown}
+    # Release agent memasang pasangan image lewat KR_WEB_IMAGE/KR_WORKER_IMAGE
+    # (kr-dashboard:<commit> / kr-worker:<commit>) tanpa build ulang.
+    image: ${KR_WEB_IMAGE:-kr-dashboard:latest}
     container_name: kr-dashboard
     ports:
       # L-3 Security: Bind ke localhost saja untuk security — hanya dapat diakses dari host machine.
@@ -17,12 +26,20 @@ services:
       - NODE_ENV=production
       - TZ=Asia/Jakarta
       - ANALYTICS_DATABASE_URL=postgresql://${LOCAL_DB_USER:-analytics_user}:${LOCAL_DB_PASSWORD:-postgres}@postgres:5432/${LOCAL_DB_NAME:-analytics_db}
+    # Dashboard menghubungi release agent di host lewat host.docker.internal
+    # (KR_DEPLOY_AGENT di .env). Agent hanya bind ke gateway bridge Docker,
+    # tidak pernah ke internet — lihat ops/README.md.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       postgres:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3000/api/app-settings"]
+      # 127.0.0.1, bukan localhost: localhost bisa resolve ke IPv6 ::1 padahal
+      # app melayani IPv4, membuat container selamanya "unhealthy".
+      # /login publik (200); /api/app-settings butuh auth (307).
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:3000/login"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -56,12 +73,15 @@ services:
     build:
       context: ./sync-worker
       dockerfile: Dockerfile
+      args:
+        GIT_SHA: ${KR_BUILD_SHA:-unknown}
+        BUILD_TIME: ${KR_BUILD_TIME:-unknown}
+    image: ${KR_WORKER_IMAGE:-kr-worker:latest}
     container_name: kr-sync-worker
-    volumes:
-      # Run pending DB migrations (e.g. 008 sync_metadata.last_full_rescan_at)
-      # before the worker starts — idempotent, tracked in schema_migrations.
-      - ./db:/app/db:ro
-    command: sh -c "node db/migrate.cjs && node dist/index.js"
+    # Migrasi database hanya dijalankan dashboard (db/start.cjs, file migrasi
+    # dari image dashboard itu sendiri) supaya pasangan image konsisten saat
+    # update/rollback. Worker tidak lagi mount ./db dari checkout host.
+    command: node dist/index.js
     environment:
       SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL}
       SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY}
@@ -84,7 +104,7 @@ services:
     ports:
       - "127.0.0.1:${SYNC_WORKER_PORT:-3032}:9090"
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9090/health"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:9090/health"]
       interval: 30s
       timeout: 10s
       retries: 3
