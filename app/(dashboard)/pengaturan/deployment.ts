@@ -76,6 +76,22 @@ let latestCache: { at: number; value: LatestRelease } | null = null;
 const LATEST_CACHE_MS = 5 * 60_000;
 
 export async function checkLatestRelease(): Promise<LatestRelease> {
+    // Bound the whole action including the auth lookup, like deployment():
+    // a hung lookup must not occupy the server-action queue indefinitely.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        return await Promise.race([
+            checkLatestReleaseInner(),
+            new Promise<LatestRelease>(resolve => {
+                timer = setTimeout(() => resolve(null), 6000);
+            }),
+        ]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+async function checkLatestReleaseInner(): Promise<LatestRelease> {
     if (!await isSuperAdmin()) throw new Error('Akses ditolak');
     const cacheTtl = latestCache?.value ? LATEST_CACHE_MS : 30_000;
     if (latestCache && Date.now() - latestCache.at < cacheTtl) return latestCache.value;

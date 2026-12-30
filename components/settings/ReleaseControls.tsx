@@ -42,7 +42,14 @@ export default function ReleaseControls({ revision }: { revision?: string | null
         }
     }, []);
 
-    useEffect(() => { void refresh(); void refreshLatest(); }, [refresh, refreshLatest]);
+    // Server actions queue sequentially per client. Dispatching the GitHub
+    // indicator check alongside the release status lets a slow/offline
+    // GitHub lookup sit in front of the status action, leaving the panel
+    // (and its Update/Rollback buttons) stuck on loading. Load the release
+    // status first; the indicator is informational and can follow.
+    useEffect(() => {
+        void (async () => { await refresh(); void refreshLatest(); })();
+    }, [refresh, refreshLatest]);
     useEffect(() => {
         if (data?.status !== 'running' && data?.status !== 'preparing' && !error) return;
         const timer = setInterval(refresh, 5000);
@@ -120,7 +127,7 @@ export default function ReleaseControls({ revision }: { revision?: string | null
                 <div className="mt-2 flex flex-wrap gap-2">
                     <button type="button" disabled={busy}
                         className="rounded-lg border px-4 py-2 font-medium text-blue-700 disabled:opacity-50"
-                        onClick={() => { void refresh(); void refreshLatest(); }}>
+                        onClick={() => { void (async () => { await refresh(); void refreshLatest(); })(); }}>
                         Periksa update
                     </button>
                     <button type="button"
