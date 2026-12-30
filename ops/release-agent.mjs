@@ -109,7 +109,15 @@ async function switchPair(target) {
     try {
         await verifyImages(current);
         await verifyImages(target);
-        await verifyRunning(current);
+        // Current pair health can flap momentarily (e.g. worker lastSync
+        // resets while a sync cycle fails/retries); retry like activate()
+        // instead of blocking the switch on a single probe.
+        let lastErr;
+        for (let attempt = 0; attempt < 30; attempt++) {
+            try { await verifyRunning(current); lastErr = null; break; }
+            catch (err) { lastErr = err; await delay(1000); }
+        }
+        if (lastErr) throw lastErr;
     } catch (err) {
         console.log('switch blocked before activation:', err.message);
         save({ current, previous, status: 'blocked' });
