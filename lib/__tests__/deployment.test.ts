@@ -73,7 +73,7 @@ it('fails instead of hanging when the super-admin check never resolves', async (
     try {
         vi.mocked(isSuperAdmin).mockReturnValue(new Promise<boolean>(() => { }));
         const pending = deployment();
-        const assertion = expect(pending).rejects.toThrow('Periksa kembali status rilis');
+        const assertion = expect(pending).rejects.toThrow('Status rilis tidak selesai dalam 10 detik');
         await vi.advanceTimersByTimeAsync(10_000);
         await assertion;
     } finally {

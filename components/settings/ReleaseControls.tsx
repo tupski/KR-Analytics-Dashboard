@@ -22,7 +22,7 @@ function withTimeout<T>(promise: Promise<T>, ms = 12_000): Promise<T> {
 const short = (revision?: string | null) => revision ? revision.slice(0, 12) : '—';
 
 export default function ReleaseControls({ revision }: { revision?: string | null }) {
-    const [data, setData] = useState<Release>();
+    const [data, setData] = useState<Release | null | undefined>();
     const [latest, setLatest] = useState<LatestRelease | undefined>(undefined);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | false>(false);
