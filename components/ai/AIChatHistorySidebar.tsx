@@ -72,7 +72,7 @@ export default function AIChatHistorySidebar({ activeId, onSelect, onNew }: Prop
     };
 
     return (
-        <div className="flex flex-col h-full">
+        <div className="flex min-h-0 flex-col h-full">
             {/* Header */}
             <div className="px-3 py-2 border-b border-gray-100 flex items-center gap-2">
                 <span className="text-[11px] font-semibold text-gray-500 uppercase tracking-wide flex-1">
@@ -104,7 +104,7 @@ export default function AIChatHistorySidebar({ activeId, onSelect, onNew }: Prop
             )}
 
             {/* List */}
-            <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-2">
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2 pb-2">
                 {filtered.length === 0 && (
                     <div className="text-center py-6 px-3">
                         <MessageCircle className="w-6 h-6 text-gray-300 mx-auto mb-1.5" />
