@@ -142,7 +142,11 @@ chmod 600 "$RELEASE_DIR/agent.env"
 # Dashboard membaca KR_DEPLOY_* dari .env (env_file di compose).
 cp .env ".env.bak-$STAMP"
 chmod 600 ".env.bak-$STAMP"
-for kv in "KR_DEPLOY_AGENT=http://host.docker.internal:9173" "KR_DEPLOY_TOKEN=$TOKEN"; do
+# Endpoint memakai IP gateway network compose yang sama dengan alamat bind
+# agent. JANGAN host.docker.internal: di Linux nama itu resolve ke gateway
+# bridge default (docker0, mis. 172.17.0.1), bukan gateway network compose
+# (mis. 172.19.0.1) tempat agent bind — dashboard tidak akan menjangkaunya.
+for kv in "KR_DEPLOY_AGENT=http://$GATEWAY:9173" "KR_DEPLOY_TOKEN=$TOKEN"; do
   key="${kv%%=*}"
   if grep -q "^$key=" .env; then
     sed -i "s|^$key=.*|$kv|" .env
@@ -201,6 +205,17 @@ if [[ -z "$ok" ]]; then
 fi
 curl -fsS -H "Authorization: Bearer $TOKEN" "http://$GATEWAY:9173/release" >/dev/null \
   && echo "== Agent menjawab di $GATEWAY:9173"
+# Bukti jalur sebenarnya: dari DALAM container dashboard ke endpoint env-nya.
+# Curl dari host saja tidak membuktikan dashboard bisa menjangkau agent
+# (mis. host.docker.internal resolve ke gateway bridge yang berbeda).
+if docker exec kr-dashboard node -e \
+  'fetch(process.env.KR_DEPLOY_AGENT + "/release", { headers: { Authorization: "Bearer " + process.env.KR_DEPLOY_TOKEN } }).then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))'; then
+  echo "== Dashboard bisa menjangkau agent (terverifikasi dari dalam container)"
+else
+  echo "PERINGATAN: dashboard TIDAK bisa menjangkau agent di $GATEWAY:9173."
+  echo "Cek dari dalam container: docker exec kr-dashboard sh -c 'getent hosts host.docker.internal; wget -qO- $KR_DEPLOY_AGENT/release'"
+  exit 1
+fi
 
 cat <<EOF
 

@@ -13,6 +13,11 @@ type Release = {
     prepareAvailable?: boolean;
 };
 
+// Kegagalan menghubungi agent dikembalikan sebagai nilai, bukan throw:
+// pesan error server action disanitasi Next.js di production, sehingga UI
+// hanya akan melihat error generik. Sebabnya harus sampai ke operator.
+export type ReleaseError = { error: string };
+
 export type LatestRelease = {
     revision: string;
     message: string;
@@ -29,22 +34,54 @@ async function deploymentInner(
     expected: string,
     target: string,
     acknowledgeSchema: boolean,
-): Promise<Release | null> {
+): Promise<Release | ReleaseError | null> {
     if (!await isSuperAdmin()) throw new Error('Akses ditolak');
     const endpoint = process.env.KR_DEPLOY_AGENT;
     const token = process.env.KR_DEPLOY_TOKEN;
     if (!endpoint || !token) return null;
     if (!['status', 'prepare', 'update', 'rollback'].includes(action)) throw new Error('Aksi tidak valid');
-    const response = await fetch(new URL('/release', endpoint), {
-        method: action === 'status' ? 'GET' : 'POST',
-        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-        body: action === 'status' ? undefined : JSON.stringify({ action, expected, target, acknowledgeSchema }),
-        redirect: 'error',
-        cache: 'no-store',
-        signal: AbortSignal.timeout(5000),
-    });
-    if (!response.ok) throw new Error('Periksa kembali status rilis');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    let response: Response;
+    try {
+        response = await fetch(new URL('/release', endpoint), {
+            method: action === 'status' ? 'GET' : 'POST',
+            headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+            body: action === 'status' ? undefined : JSON.stringify({ action, expected, target, acknowledgeSchema }),
+            redirect: 'error',
+            cache: 'no-store',
+            signal: controller.signal,
+        });
+    } catch (cause) {
+        return { error: describeAgentFailure(endpoint, cause) };
+    } finally {
+        clearTimeout(timer);
+    }
+    if (!response.ok) {
+        return { error: 'Release agent menjawab HTTP ' + response.status
+            + (response.status === 401 ? ' (token tidak cocok; jalankan ulang ops/activate.sh)' : '')
+            + ' dari ' + endpoint + '.' };
+    }
     return await response.json() as Release;
+}
+
+function describeAgentFailure(endpoint: string, cause: unknown): string {
+    const err = cause as { name?: string; cause?: { code?: string } };
+    const code = err?.cause?.code;
+    if (err?.name === 'AbortError' || code === 'UND_ERR_CONNECT_TIMEOUT') {
+        return 'Release agent di ' + endpoint + ' tidak menjawab dalam 5 detik. '
+            + 'Periksa agent aktif (systemctl status kr-release-agent) dan alamat bind-nya.';
+    }
+    if (code === 'ECONNREFUSED') {
+        return 'Koneksi ke release agent di ' + endpoint + ' ditolak. Agent mungkin '
+            + 'bind ke alamat lain atau belum jalan; jalankan ulang ops/activate.sh.';
+    }
+    if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
+        return 'Hostname release agent di ' + endpoint + ' tidak bisa di-resolve dari '
+            + 'container dashboard. KR_DEPLOY_AGENT harus IP gateway network compose.';
+    }
+    return 'Gagal menghubungi release agent di ' + endpoint
+        + (code ? ' (' + code + ')' : '') + '.';
 }
 
 export async function deployment(
@@ -59,7 +96,7 @@ export async function deployment(
             deploymentInner(action, expected, target, acknowledgeSchema),
             new Promise<never>((_, reject) => {
                 timer = setTimeout(
-                    () => reject(new Error('Periksa kembali status rilis')),
+                    () => reject(new Error('Status rilis tidak selesai dalam 10 detik (cek login/agent lambat)')),
                     ACTION_TIMEOUT_MS,
                 );
             }),

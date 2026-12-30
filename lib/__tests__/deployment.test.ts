@@ -73,7 +73,7 @@ it('fails instead of hanging when the super-admin check never resolves', async (
     try {
         vi.mocked(isSuperAdmin).mockReturnValue(new Promise<boolean>(() => { }));
         const pending = deployment();
-        const assertion = expect(pending).rejects.toThrow('Periksa kembali status rilis');
+        const assertion = expect(pending).rejects.toThrow('Status rilis tidak selesai dalam 10 detik');
         await vi.advanceTimersByTimeAsync(10_000);
         await assertion;
     } finally {
@@ -93,4 +93,31 @@ it('activate.sh tolerates a pruned old image instead of aborting activation', as
     expect(inspectAt).toBeGreaterThan(-1);
     expect(tagAt).toBeGreaterThan(inspectAt);
     expect(script).toContain('penandaan dilewati. Aktivasi lanjut');
+});
+
+it('activate.sh points the dashboard at the compose gateway, not host.docker.internal', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const script = await readFile('ops/activate.sh', 'utf8');
+    // host.docker.internal di Linux = gateway bridge default (docker0),
+    // sedangkan agent bind ke gateway network compose: beda alamat.
+    expect(script).toContain('KR_DEPLOY_AGENT=http://$GATEWAY:9173');
+    expect(script).not.toContain('KR_DEPLOY_AGENT=http://host.docker.internal');
+    // Verifikasi jalur sebenarnya dari dalam container dashboard.
+    expect(script).toContain('docker exec kr-dashboard node -e');
+    expect(script).toContain('process.env.KR_DEPLOY_AGENT');
+});
+
+it('names the cause when the agent refuses the connection', async () => {
+    vi.mocked(isSuperAdmin).mockResolvedValue(true);
+    vi.stubEnv('KR_DEPLOY_AGENT', 'http://172.19.0.1:9173');
+    vi.stubEnv('KR_DEPLOY_TOKEN', 'fixture');
+    const refused = Object.assign(new TypeError('fetch failed'), {
+        cause: { code: 'ECONNREFUSED' },
+    });
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(refused));
+    const result = await deployment();
+    expect(result).toEqual({
+        error: expect.stringContaining('172.19.0.1:9173'),
+    });
+    expect((result as { error: string }).error).toContain('ditolak');
 });

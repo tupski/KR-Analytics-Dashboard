@@ -26,8 +26,10 @@ services:
       - NODE_ENV=production
       - TZ=Asia/Jakarta
       - ANALYTICS_DATABASE_URL=postgresql://${LOCAL_DB_USER:-analytics_user}:${LOCAL_DB_PASSWORD:-postgres}@postgres:5432/${LOCAL_DB_NAME:-analytics_db}
-    # Dashboard menghubungi release agent di host lewat host.docker.internal
-    # (KR_DEPLOY_AGENT di .env). Agent hanya bind ke gateway bridge Docker,
+    # Dashboard menghubungi release agent di IP gateway network compose ini
+    # (KR_DEPLOY_AGENT di .env, diisi ops/activate.sh). Bukan
+    # host.docker.internal: di Linux itu gateway bridge default, beda alamat.
+    # Agent hanya bind ke gateway network ini,
     # tidak pernah ke internet — lihat ops/README.md.
     extra_hosts:
       - "host.docker.internal:host-gateway"
