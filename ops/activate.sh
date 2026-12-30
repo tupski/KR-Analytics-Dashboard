@@ -5,8 +5,9 @@
 #   1. Build pasangan image dashboard+worker dari commit checkout saat ini,
 #      ditag kr-dashboard:<commit> / kr-worker:<commit> + identitas versi.
 #   2. Tulis state awal release agent di /opt/kr-analytics-release (mode 600).
-#   3. Pasang + jalankan systemd service kr-release-agent (bind hanya ke
-#      gateway bridge Docker, token acak, tidak terekspos ke internet).
+#   3. Pasang rule firewall sempit subnet compose -> gateway:9173 saja
+#      (persisten via systemd) + systemd service kr-release-agent (bind
+#      hanya ke gateway bridge Docker, token acak, tidak ke internet).
 #   4. Tambahkan KR_DEPLOY_AGENT/KR_DEPLOY_TOKEN ke .env dashboard.
 #   5. Recreate container dashboard+worker dari pasangan image itu dan
 #      verifikasi login + health worker. Postgres tidak disentuh.
@@ -49,8 +50,83 @@ if [[ -z "$GATEWAY" ]]; then
 fi
 echo "== Agent akan bind ke gateway Docker: $GATEWAY:9173 (bukan internet)"
 
+# Subnet network compose dashboard: satu-satunya sumber yang boleh
+# menjangkau agent. Firewall host (mis. aaPanel) umumnya memblokir trafik
+# container -> host secara default, jadi tanpa rule sempit di bawah ini
+# dashboard timeout menghubungi agent walau agent menjawab dari host.
+NETWORK=$(docker inspect kr-dashboard \
+  --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}' 2>/dev/null || true)
+SUBNET=""
+if [[ -n "$NETWORK" ]]; then
+  SUBNET=$(docker network inspect "$NETWORK" \
+    --format '{{range .IPAM.Config}}{{.Subnet}}{{"\n"}}{{end}}' 2>/dev/null \
+    | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$' | head -1 || true)
+fi
+if [[ -z "$SUBNET" ]]; then
+  echo "Subnet network compose dashboard tidak terdeteksi (network: ${NETWORK:-tidak diketahui})."
+  echo "Rule firewall sempit tidak bisa dibuat; verifikasi akhir kemungkinan gagal."
+else
+  echo "== Subnet compose yang diizinkan ke agent: $SUBNET -> $GATEWAY:9173"
+fi
+
 mkdir -p "$RELEASE_DIR"
 chmod 700 "$RELEASE_DIR"
+
+# Rule firewall sempit + persisten. Trafik container -> IP gateway host
+# masuk chain INPUT (bukan FORWARD); DOCKER-USER ditambah bila ada untuk
+# konfigurasi bridge yang meneruskan frame lewat FORWARD. Idempotent:
+# cek -C dulu sebelum -I. TIDAK membuka 9173 ke internet/0.0.0.0 — hanya
+# subnet compose dashboard ke alamat gateway itu sendiri.
+# Alternatif agent di dalam network compose ditolak: agent butuh akses
+# Docker host (setara root) dan akan ikut terganti saat update dirinya.
+cat > "$RELEASE_DIR/firewall.sh" <<'FW'
+#!/usr/bin/env bash
+# Izinkan HANYA subnet compose dashboard -> gateway:9173 (release agent).
+set -u
+SUBNET="${1:?subnet compose wajib}"
+GATEWAY="${2:?gateway wajib}"
+command -v iptables >/dev/null || { echo "iptables tidak ditemukan"; exit 1; }
+add_rule() {
+  local chain="$1"
+  if iptables -C "$chain" -s "$SUBNET" -d "$GATEWAY/32" -p tcp --dport 9173 \
+       -m comment --comment kr-release-agent -j ACCEPT 2>/dev/null; then
+    echo "Rule $chain sudah ada: $SUBNET -> $GATEWAY:9173"
+  else
+    iptables -I "$chain" 1 -s "$SUBNET" -d "$GATEWAY/32" -p tcp --dport 9173 \
+      -m comment --comment kr-release-agent -j ACCEPT
+    echo "Rule $chain ditambahkan: $SUBNET -> $GATEWAY:9173"
+  fi
+}
+add_rule INPUT
+if iptables -L DOCKER-USER -n >/dev/null 2>&1; then
+  add_rule DOCKER-USER
+fi
+FW
+chmod 700 "$RELEASE_DIR/firewall.sh"
+if [[ -n "$SUBNET" ]]; then
+  cat > /etc/systemd/system/kr-release-agent-firewall.service <<EOF
+[Unit]
+Description=Rule firewall sempit release agent KR Analytics (subnet compose -> gateway:9173)
+After=docker.service network-online.target
+Before=kr-release-agent.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash $RELEASE_DIR/firewall.sh $SUBNET $GATEWAY
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable kr-release-agent-firewall.service >/dev/null 2>&1 || true
+  if bash "$RELEASE_DIR/firewall.sh" "$SUBNET" "$GATEWAY"; then
+    echo "== Rule firewall agent terpasang (persisten via systemd kr-release-agent-firewall)"
+  else
+    echo "PERINGATAN: rule firewall gagal dipasang. Dashboard mungkin tidak bisa menjangkau agent;"
+    echo "verifikasi akhir akan membuktikannya. Cek manual: iptables -L INPUT -n --line-numbers | grep 9173"
+  fi
+fi
 
 # Token: pakai ulang bila sudah ada agar .env lama tetap cocok.
 if [[ -f "$RELEASE_DIR/agent.env" ]] && grep -q '^KR_DEPLOY_TOKEN=' "$RELEASE_DIR/agent.env"; then
@@ -132,6 +208,7 @@ cat > "$RELEASE_DIR/agent.env" <<EOF
 KR_DEPLOY_TOKEN=$TOKEN
 KR_RELEASE_DIR=$RELEASE_DIR
 KR_AGENT_BIND=$GATEWAY
+KR_AGENT_SUBNET=$SUBNET
 KR_COMPOSE_FILE=$APP_DIR/docker-compose.yml
 KR_REPO_DIR=$RELEASE_DIR/repo
 KR_REPO_URL=$REPO_URL
@@ -213,7 +290,12 @@ if docker exec kr-dashboard node -e \
   echo "== Dashboard bisa menjangkau agent (terverifikasi dari dalam container)"
 else
   echo "PERINGATAN: dashboard TIDAK bisa menjangkau agent di $GATEWAY:9173."
-  echo "Cek dari dalam container: docker exec kr-dashboard sh -c 'getent hosts host.docker.internal; wget -qO- $KR_DEPLOY_AGENT/release'"
+  # Kutip tunggal: $KR_DEPLOY_AGENT adalah env DI DALAM container, bukan
+  # variabel shell host ini (set -u akan meledak bila diekspansi di sini).
+  echo 'Cek endpoint dari dalam container: docker exec kr-dashboard printenv KR_DEPLOY_AGENT'
+  echo "Cek rule firewall host: iptables -L INPUT -n --line-numbers | grep 9173"
+  echo "Rule yang diharapkan: ACCEPT tcp dari ${SUBNET:-subnet compose} ke $GATEWAY port 9173."
+  echo "Bila rule hilang (mis. firewall panel di-reset), jalankan ulang script aktivasi ini."
   exit 1
 fi
 
